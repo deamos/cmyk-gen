@@ -155,3 +155,34 @@ def test_greedy_meshing_reduces_triangle_count_on_uniform_regions():
     _, _, _, meshes = _parse_meshes(export_cmyk_3mf(solve_cmyk_layers(img, params)))
     assert len(meshes) == 1
     assert len(meshes[0][2]) == 12
+
+
+def test_solid_border_with_rounded_corners_exports_manifold_3mf_and_side_textures():
+    from backend.app.services.color_engine import build_3d_preview_grid
+
+    img = Image.new("RGB", (20, 20), color=(0, 180, 220))
+    params = PrintParameters(
+        width_mm=20.0,
+        height_mm=20.0,
+        total_thickness_mm=0.80,
+        layer_height_mm=0.08,
+        base_thickness_mm=0.24,
+        pixel_size_mm=1.0,
+        dither=False,
+        border_enabled=True,
+        border_thickness_mm=2.0,
+        border_color_hex="#FF5500",
+        border_radius_mm=3.0,
+        filaments=_sample_filaments(),
+        base_filament=FilamentChannel(role="white", name="Bambu Jade White", color_hex="#FFFFFF", transmission_distance=5.0),
+    )
+    stack = solve_cmyk_layers(img, params)
+    p3d = build_3d_preview_grid(stack, max_dim=16)
+    for edge in ("north", "south", "west", "east"):
+        assert p3d["side_textures"][edge].startswith("data:image/png;base64,")
+
+    _, _, bases, meshes = _parse_meshes(export_cmyk_3mf(stack))
+    assert any(b.attrib["name"] == "Solid Border" and b.attrib["displaycolor"] == "#FF5500" for b in bases)
+    for name, verts, tris in meshes:
+        ok, msg = verify_mesh_manifold(verts, tris)
+        assert ok, f"Bordered mesh {name} failed manifold check: {msg}"

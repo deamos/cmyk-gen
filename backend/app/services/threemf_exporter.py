@@ -258,9 +258,15 @@ def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tupl
     name_to_id: dict[str, int] = {}
 
     def register(name: str, color_hex: str) -> int:
+        norm = normalize_hex_color(color_hex)
         if name not in name_to_id:
+            # Merge into existing material slot if hex matches an already registered filament
+            for existing_name, existing_hex in materials:
+                if existing_hex == norm:
+                    name_to_id[name] = name_to_id[existing_name]
+                    return name_to_id[name]
             name_to_id[name] = len(materials)
-            materials.append((name, normalize_hex_color(color_hex)))
+            materials.append((name, norm))
         return name_to_id[name]
 
     if stack.base_layers > 0:
@@ -269,7 +275,10 @@ def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tupl
             base_mat_id = register(match_ch.name, match_ch.color_hex)
         else:
             base_mat_id = register(stack.base_filament.name, stack.base_filament.color_hex)
-        grid[0 : stack.base_layers, :, :] = base_mat_id
+        if stack.footprint_mask is not None:
+            grid[0 : stack.base_layers, stack.footprint_mask] = base_mat_id
+        else:
+            grid[0 : stack.base_layers, :, :] = base_mat_id
 
     current_z = np.full((ny, nx), stack.base_layers, dtype=np.int16)
     for ch_idx, ch in enumerate(stack.color_channels):
@@ -287,6 +296,11 @@ def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tupl
             valid = zs < nz
             grid[zs[valid], ys[valid], xs[valid]] = mat_id
         current_z = current_z + counts
+
+    # Fill solid border ring from base top up to total_layers
+    if stack.border_mask is not None and stack.border_mask.any():
+        border_mat_id = register("Solid Border", stack.border_color_hex)
+        grid[stack.base_layers : nz, stack.border_mask] = border_mat_id
 
     return grid, materials
 

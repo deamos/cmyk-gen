@@ -10,10 +10,18 @@ interface PrintStackPanelProps {
   activeFilaments: Record<string, FilamentChannel>;
   spoolmanSpools: SpoolmanSpool[];
   dither: boolean;
+  borderEnabled: boolean;
+  borderThicknessMm: number;
+  borderColorHex: string;
+  borderRadiusMm: number;
   onChangeLayerHeight: (mm: number) => void;
   onChangeBaseThickness: (mm: number) => void;
   onChangeBaseFilament: (ch: FilamentChannel) => void;
   onChangeDither: (val: boolean) => void;
+  onChangeBorderEnabled: (val: boolean) => void;
+  onChangeBorderThickness: (mm: number) => void;
+  onChangeBorderColor: (hex: string) => void;
+  onChangeBorderRadius: (mm: number) => void;
 }
 
 const LAYER_CHIPS = [0.04, 0.08, 0.12, 0.16, 0.2];
@@ -25,10 +33,18 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   activeFilaments,
   spoolmanSpools,
   dither,
+  borderEnabled,
+  borderThicknessMm,
+  borderColorHex,
+  borderRadiusMm,
   onChangeLayerHeight,
   onChangeBaseThickness,
   onChangeBaseFilament,
   onChangeDither,
+  onChangeBorderEnabled,
+  onChangeBorderThickness,
+  onChangeBorderColor,
+  onChangeBorderRadius,
 }) => {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -264,6 +280,71 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
             ? `Merges with active ${matchingActive.name} (no duplicate filament slot).`
             : "Exported as a dedicated Base filament component."}
         </p>
+      </div>
+
+      {/* Solid Color Border Controls */}
+      <div className="space-y-2.5 pt-2.5 border-t border-slate-800">
+        <div className="flex items-center justify-between">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={borderEnabled}
+              onChange={(e) => onChangeBorderEnabled(e.target.checked)}
+              className="accent-emerald-500 rounded"
+            />
+            <span>Solid Color Border</span>
+          </label>
+          {borderEnabled && (
+            <input
+              type="color"
+              value={borderColorHex}
+              onChange={(e) => onChangeBorderColor(e.target.value.toUpperCase())}
+              className="w-7 h-7 rounded border border-slate-700 bg-transparent cursor-pointer"
+              title="Border filament color"
+            />
+          )}
+        </div>
+
+        {borderEnabled && (
+          <div className="space-y-2 pl-1">
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-400">Thickness</span>
+                <span className="font-mono tabular-nums text-slate-200">{borderThicknessMm.toFixed(1)} mm</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="15"
+                step="0.5"
+                value={borderThicknessMm}
+                onChange={(e) => onChangeBorderThickness(parseFloat(e.target.value))}
+                className="w-full"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-400">Corner Radius</span>
+                <span className="font-mono tabular-nums text-slate-200">{borderRadiusMm.toFixed(1)} mm</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="25"
+                step="0.5"
+                value={borderRadiusMm}
+                onChange={(e) => onChangeBorderRadius(parseFloat(e.target.value))}
+                className="w-full"
+              />
+            </div>
+
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>Color Hex</span>
+              <span className="font-mono text-slate-200">{borderColorHex}</span>
+            </div>
+          </div>
+        )}
       </div>
 
       <label className="flex items-center gap-2 pt-2 border-t border-slate-800 text-xs text-slate-300 cursor-pointer select-none">

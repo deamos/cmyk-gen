@@ -59,6 +59,10 @@ export interface PrintParameters {
   base_thickness_mm: number;
   pixel_size_mm: number;
   dither: boolean;
+  border_enabled: boolean;
+  border_thickness_mm: number;
+  border_color_hex: string;
+  border_radius_mm: number;
   filaments: Record<string, FilamentChannel>;
   base_filament: FilamentChannel;
 }
@@ -95,6 +99,16 @@ export interface Preview3DGrid {
   total_layers: number;
   layer_height_mm: number;
   base_color_hex: string;
+  border_enabled?: boolean;
+  border_thickness_mm?: number;
+  border_color_hex?: string;
+  border_radius_mm?: number;
+  side_textures?: {
+    north: string;
+    south: string;
+    west: string;
+    east: string;
+  };
   heights_mm: number[][];
   colors_rgb: number[][][];
 }

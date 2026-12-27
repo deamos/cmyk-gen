@@ -65,6 +65,10 @@ export function App() {
   const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
   const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
   const [dither, setDither] = useState(true);
+  const [borderEnabled, setBorderEnabled] = useState(false);
+  const [borderThicknessMm, setBorderThicknessMm] = useState(2.0);
+  const [borderColorHex, setBorderColorHex] = useState("#FFFFFF");
+  const [borderRadiusMm, setBorderRadiusMm] = useState(2.0);
 
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
@@ -104,10 +108,28 @@ export function App() {
       base_thickness_mm: baseThicknessMm,
       pixel_size_mm: pixelSizeMm,
       dither,
+      border_enabled: borderEnabled,
+      border_thickness_mm: borderThicknessMm,
+      border_color_hex: borderColorHex,
+      border_radius_mm: borderRadiusMm,
       filaments,
       base_filament: baseFilament,
     }),
-    [widthMm, heightMm, totalThicknessMm, baseThicknessMm, layerHeightMm, pixelSizeMm, dither, filaments, baseFilament]
+    [
+      widthMm,
+      heightMm,
+      totalThicknessMm,
+      baseThicknessMm,
+      layerHeightMm,
+      pixelSizeMm,
+      dither,
+      borderEnabled,
+      borderThicknessMm,
+      borderColorHex,
+      borderRadiusMm,
+      filaments,
+      baseFilament,
+    ]
   );
 
   const controllerRef = useRef<DebouncedPreviewController<{ id: string; params: PrintParameters }, PreviewResponse> | null>(null);
@@ -282,6 +304,14 @@ export function App() {
             }}
             onChangeBaseFilament={setBaseFilament}
             onChangeDither={setDither}
+            borderEnabled={borderEnabled}
+            borderThicknessMm={borderThicknessMm}
+            borderColorHex={borderColorHex}
+            borderRadiusMm={borderRadiusMm}
+            onChangeBorderEnabled={setBorderEnabled}
+            onChangeBorderThickness={setBorderThicknessMm}
+            onChangeBorderColor={setBorderColorHex}
+            onChangeBorderRadius={setBorderRadiusMm}
           />
         </aside>
 

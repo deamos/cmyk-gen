@@ -1,3 +1,4 @@
+import base64
 import io
 import math
 from dataclasses import dataclass
@@ -34,6 +35,14 @@ class SolvedLayerStack:
     simulated_rgb: np.ndarray
     filament_estimates: list[FilamentUsageEstimate]
     active_slot_count: int
+    border_enabled: bool = False
+    border_thickness_mm: float = 0.0
+    border_color_hex: str = "#FFFFFF"
+    border_radius_mm: float = 0.0
+    # True inside rounded-rect print footprint; shape (grid_h, grid_w)
+    footprint_mask: Optional[np.ndarray] = None
+    # True on the solid border ring; shape (grid_h, grid_w)
+    border_mask: Optional[np.ndarray] = None
 
 
 def _hex_to_rgb01(hex_color: str) -> np.ndarray:
@@ -243,6 +252,50 @@ def solve_cmyk_layers(
 
     simulated_rgb = np.clip(np.rint(sim_srgb * 255.0), 0, 255).astype(np.uint8)
 
+    # Optional solid border & rounded outer corners
+    footprint_mask: Optional[np.ndarray] = None
+    border_mask: Optional[np.ndarray] = None
+    border_hex = normalize_hex_color(params.border_color_hex)
+    border_enabled = bool(params.border_enabled)
+    border_thick = max(0.0, float(params.border_thickness_mm)) if border_enabled else 0.0
+    border_rad = max(0.0, float(params.border_radius_mm)) if border_enabled else 0.0
+
+    if border_enabled and (border_thick > 0 or border_rad > 0):
+        # Compute cell center coordinates in mm inside [0, grid_w*voxel] x [0, grid_h*voxel]
+        total_w = grid_w * voxel_xy_mm
+        total_h = grid_h * voxel_xy_mm
+        xs = (np.arange(grid_w, dtype=np.float32) + 0.5) * voxel_xy_mm
+        ys = (np.arange(grid_h, dtype=np.float32) + 0.5) * voxel_xy_mm
+        xx, yy = np.meshgrid(xs, ys)
+
+        # Signed distance to rounded rectangle outer boundary
+        r_outer = min(border_rad, total_w * 0.49, total_h * 0.49)
+        qx = np.maximum(0.0, np.abs(xx - total_w * 0.5) - (total_w * 0.5 - r_outer))
+        qy = np.maximum(0.0, np.abs(yy - total_h * 0.5) - (total_h * 0.5 - r_outer))
+        dist_corner = np.sqrt(qx * qx + qy * qy)
+        footprint_mask = dist_corner <= r_outer + 1e-4
+
+        if border_thick > 0:
+            inner_w = max(0.0, total_w - 2.0 * border_thick)
+            inner_h = max(0.0, total_h - 2.0 * border_thick)
+            r_inner = max(0.0, min(r_outer - border_thick, inner_w * 0.49, inner_h * 0.49))
+            iqx = np.maximum(0.0, np.abs(xx - total_w * 0.5) - (inner_w * 0.5 - r_inner))
+            iqy = np.maximum(0.0, np.abs(yy - total_h * 0.5) - (inner_h * 0.5 - r_inner))
+            inside_inner = (np.sqrt(iqx * iqx + iqy * iqy) <= r_inner + 1e-4) & (inner_w > 0) & (inner_h > 0)
+            border_mask = footprint_mask & ~inside_inner
+
+            # Paint solid border color on simulated RGB preview
+            b_u8 = np.clip(np.rint(_hex_to_rgb01(border_hex) * 255.0), 0, 255).astype(np.uint8)
+            simulated_rgb[border_mask] = b_u8
+            # Zero out ink layer counts on border cells (3MF exporter fills them with border filament)
+            layer_counts[border_mask, :] = 0
+
+        # Zero out ink layer counts outside rounded outer footprint and tint preview corner background
+        outside = ~footprint_mask
+        if outside.any():
+            layer_counts[outside, :] = 0
+            simulated_rgb[outside] = np.array([15, 23, 42], dtype=np.uint8)
+
     # Check if base filament merges with an active color channel (avoids duplicate AMS/extruder slot)
     base_merged_with: Optional[str] = None
     for ch in color_channels:
@@ -291,6 +344,24 @@ def solve_cmyk_layers(
         )
 
     active_slot_count = len([e for e in estimates if e.volume_mm3 > 0])
+    if border_mask is not None and border_mask.any():
+        border_vol = int(border_mask.sum()) * color_layers * voxel_vol_mm3
+        border_grams = (border_vol * params.base_filament.density) / 1000.0
+        matches_existing = any(
+            normalize_hex_color(e.color_hex) == border_hex for e in estimates
+        )
+        estimates.append(
+            FilamentUsageEstimate(
+                role="border",
+                name="Solid Border",
+                color_hex=border_hex,
+                volume_mm3=round(border_vol, 2),
+                grams=round(border_grams, 2),
+                layer_count=color_layers,
+            )
+        )
+        if not matches_existing:
+            active_slot_count += 1
 
     return SolvedLayerStack(
         grid_w=grid_w,
@@ -311,6 +382,12 @@ def solve_cmyk_layers(
         simulated_rgb=simulated_rgb,
         filament_estimates=estimates,
         active_slot_count=active_slot_count,
+        border_enabled=border_enabled,
+        border_thickness_mm=border_thick,
+        border_color_hex=border_hex,
+        border_radius_mm=border_rad,
+        footprint_mask=footprint_mask,
+        border_mask=border_mask,
     )
 
 
@@ -324,8 +401,44 @@ def render_preview_png(stack: SolvedLayerStack, max_width: int = 900) -> bytes:
     return buf.getvalue()
 
 
+def _encode_side_strip_png(
+    layer_counts_edge: np.ndarray,
+    border_mask_edge: Optional[np.ndarray],
+    channel_colors_u8: list[np.ndarray],
+    border_color_u8: np.ndarray,
+    base_color_u8: np.ndarray,
+    color_layers: int,
+) -> str:
+    """
+    Build a crisp (color_layers, edge_len, 3) cross-section PNG data URL showing the EXACT
+    physical filament color stacked at each layer along one outer edge of the print.
+    Image row 0 is the TOP layer (z = color_layers-1), row -1 is the bottom (z = 0).
+    """
+    edge_len = layer_counts_edge.shape[0]
+    strip = np.broadcast_to(base_color_u8, (max(1, color_layers), edge_len, 3)).copy()
+    for u in range(edge_len):
+        if border_mask_edge is not None and border_mask_edge[u]:
+            strip[:, u, :] = border_color_u8
+            continue
+        z_cur = 0
+        for ch_idx, c_u8 in enumerate(channel_colors_u8):
+            cnt = int(layer_counts_edge[u, ch_idx])
+            if cnt <= 0:
+                continue
+            z_end = min(color_layers, z_cur + cnt)
+            if z_end > z_cur:
+                # Top layer z_end-1 maps to row 0
+                r_top = color_layers - z_end
+                r_bot = color_layers - z_cur
+                strip[r_top:r_bot, u, :] = c_u8
+            z_cur = z_end
+    buf = io.BytesIO()
+    Image.fromarray(strip, mode="RGB").save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 def build_3d_preview_grid(stack: SolvedLayerStack, max_dim: int = 96) -> dict:
-    """Downsampled height & color grid for fast interactive Three.js 3D preview."""
+    """Downsampled height & color grid plus exact 4-edge CMYK layer cross-section PNGs."""
     scale = min(1.0, float(max_dim) / max(stack.grid_w, stack.grid_h))
     out_w = max(2, int(round(stack.grid_w * scale)))
     out_h = max(2, int(round(stack.grid_h * scale)))
@@ -335,9 +448,37 @@ def build_3d_preview_grid(stack: SolvedLayerStack, max_dim: int = 96) -> dict:
 
     # Height per column in mm
     total_col_layers = stack.base_layers + stack.layer_counts.sum(axis=-1).astype(np.float32)
+    if stack.border_mask is not None:
+        total_col_layers = np.where(stack.border_mask, stack.total_layers, total_col_layers)
     heights_arr = total_col_layers * stack.layer_height_mm
     h_img = Image.fromarray(heights_arr.astype(np.float32), mode="F").resize((out_w, out_h), Image.Resampling.BILINEAR)
     sampled_h = np.round(np.asarray(h_img, dtype=np.float32), 3)
+
+    # Real cross-section side textures along all 4 outer edges of the color stack
+    ch_colors_u8 = [
+        np.clip(np.rint(_hex_to_rgb01(ch.color_hex) * 255.0), 0, 255).astype(np.uint8)
+        for ch in stack.color_channels
+    ]
+    border_u8 = np.clip(np.rint(_hex_to_rgb01(stack.border_color_hex) * 255.0), 0, 255).astype(np.uint8)
+    base_u8 = np.clip(np.rint(_hex_to_rgb01(stack.base_filament.color_hex) * 255.0), 0, 255).astype(np.uint8)
+
+    # Sample the actual outermost active edge rows/cols inside the footprint (skipping rounded corner air)
+    north_row = stack.layer_counts[0, :, :]
+    south_row = stack.layer_counts[-1, :, :]
+    west_col = stack.layer_counts[:, 0, :]
+    east_col = stack.layer_counts[:, -1, :]
+
+    bm_n = stack.border_mask[0, :] if stack.border_mask is not None else None
+    bm_s = stack.border_mask[-1, :] if stack.border_mask is not None else None
+    bm_w = stack.border_mask[:, 0] if stack.border_mask is not None else None
+    bm_e = stack.border_mask[:, -1] if stack.border_mask is not None else None
+
+    side_textures = {
+        "north": _encode_side_strip_png(north_row[::-1], bm_n[::-1] if bm_n is not None else None, ch_colors_u8, border_u8, base_u8, stack.color_layers),
+        "south": _encode_side_strip_png(south_row, bm_s, ch_colors_u8, border_u8, base_u8, stack.color_layers),
+        "west": _encode_side_strip_png(west_col, bm_w, ch_colors_u8, border_u8, base_u8, stack.color_layers),
+        "east": _encode_side_strip_png(east_col[::-1], bm_e[::-1] if bm_e is not None else None, ch_colors_u8, border_u8, base_u8, stack.color_layers),
+    }
 
     return {
         "grid_w": out_w,
@@ -351,6 +492,11 @@ def build_3d_preview_grid(stack: SolvedLayerStack, max_dim: int = 96) -> dict:
         "total_layers": stack.total_layers,
         "layer_height_mm": stack.layer_height_mm,
         "base_color_hex": normalize_hex_color(stack.base_filament.color_hex),
+        "border_enabled": stack.border_enabled,
+        "border_thickness_mm": round(stack.border_thickness_mm, 2),
+        "border_color_hex": normalize_hex_color(stack.border_color_hex),
+        "border_radius_mm": round(stack.border_radius_mm, 2),
+        "side_textures": side_textures,
         "heights_mm": sampled_h.tolist(),
         "colors_rgb": colors_arr.tolist(),
     }

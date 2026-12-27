@@ -99,29 +99,39 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
 
     // 2. Solid CMYK color stack seated flush on top of the base slab (zero hovering gap!)
     const colorH = visibleColorMm * zVisualScale;
-    let loadedTexture: THREE.Texture | null = null;
+    const loadedTextures: THREE.Texture[] = [];
     if (colorH > 0.01) {
       const colorGeo = new THREE.BoxGeometry(preview3d.width_mm, colorH, preview3d.height_mm);
-      // Striped side texture distinguishing the CMYK color stack from the solid base slab
-      const stripeCanvas = document.createElement("canvas");
-      stripeCanvas.width = 4;
-      stripeCanvas.height = 64;
-      const sctx = stripeCanvas.getContext("2d");
-      if (sctx) {
-        const bands = ["#1e293b", "#0086D6", "#EC008C", "#F4EE2A", "#f1f5f9"];
-        bands.forEach((hex, idx) => {
-          sctx.fillStyle = hex;
-          sctx.fillRect(0, (idx * 64) / bands.length, 4, 64 / bands.length + 1);
-        });
-      }
-      const sideTex = new THREE.CanvasTexture(stripeCanvas);
-      sideTex.colorSpace = THREE.SRGBColorSpace;
-      const sideMat = new THREE.MeshStandardMaterial({
-        map: sideTex,
-        roughness: 0.6,
-        metalness: 0.0,
-      });
-      disposables.push(sideTex);
+      const loader = new THREE.TextureLoader();
+
+      const makeSideMat = (dataUrl: string | undefined, fallbackHex: string) => {
+        if (!dataUrl) {
+          return new THREE.MeshStandardMaterial({
+            color: new THREE.Color(fallbackHex),
+            roughness: 0.65,
+            metalness: 0.0,
+          });
+        }
+        const tex = loader.load(dataUrl);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        loadedTextures.push(tex);
+        return new THREE.MeshBasicMaterial({ map: tex });
+      };
+
+      const fallbackSideHex =
+        preview3d.border_enabled && (preview3d.border_thickness_mm ?? 0) > 0
+          ? preview3d.border_color_hex || "#e2e8f0"
+          : "#cbd5e1";
+
+      const st = preview3d.side_textures;
+      const matEast = makeSideMat(st?.east, fallbackSideHex);   // +X
+      const matWest = makeSideMat(st?.west, fallbackSideHex);   // -X
+      const matSouth = makeSideMat(st?.south, fallbackSideHex); // +Z
+      const matNorth = makeSideMat(st?.north, fallbackSideHex); // -Z
+
       const topMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
       const bottomMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(preview3d.base_color_hex),
@@ -129,24 +139,24 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       });
 
       if (previewDataUrl) {
-        const loader = new THREE.TextureLoader();
-        loadedTexture = loader.load(previewDataUrl);
-        loadedTexture.colorSpace = THREE.SRGBColorSpace;
-        loadedTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        loadedTexture.minFilter = THREE.LinearMipmapLinearFilter;
-        loadedTexture.magFilter = THREE.LinearFilter;
-        topMat.map = loadedTexture;
+        const topTex = loader.load(previewDataUrl);
+        topTex.colorSpace = THREE.SRGBColorSpace;
+        topTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        topTex.minFilter = THREE.LinearMipmapLinearFilter;
+        topTex.magFilter = THREE.LinearFilter;
+        topMat.map = topTex;
         topMat.needsUpdate = true;
+        loadedTextures.push(topTex);
       }
 
-      // BoxGeometry material order: +X, -X, +Y (top), -Y (bottom), +Z, -Z
+      // BoxGeometry material order: +X (east), -X (west), +Y (top), -Y (bottom), +Z (south), -Z (north)
       const colorMesh = new THREE.Mesh(colorGeo, [
-        sideMat,
-        sideMat,
+        matEast,
+        matWest,
         topMat,
         bottomMat,
-        sideMat,
-        sideMat,
+        matSouth,
+        matNorth,
       ]);
       colorMesh.position.y = baseH + colorH / 2;
       scene.add(colorMesh);
@@ -172,7 +182,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         disposables.push(seamGeo, seamMat);
       }
 
-      disposables.push(colorGeo, sideMat, topMat, bottomMat);
+      disposables.push(colorGeo, matEast, matWest, matSouth, matNorth, topMat, bottomMat);
     }
 
     const resizeObserver = new ResizeObserver(() => {
@@ -195,7 +205,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       resizeObserver.disconnect();
       cancelAnimationFrame(rafId);
       controls.dispose();
-      loadedTexture?.dispose();
+      loadedTextures.forEach((t) => t.dispose());
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
     };
