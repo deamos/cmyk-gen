@@ -23,11 +23,16 @@ export async function getSettings(): Promise<SettingsOut> {
   return resp.json();
 }
 
-export async function updateSettings(spoolman_url: string): Promise<SettingsOut> {
+export async function updateSettings(payload: {
+  spoolman_url?: string;
+  build_volume_x?: number;
+  build_volume_y?: number;
+  build_volume_z?: number;
+}): Promise<SettingsOut> {
   const resp = await fetch("/api/settings", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ spoolman_url }),
+    body: JSON.stringify(payload),
   });
   if (!resp.ok) throw new Error(await parseError(resp));
   return resp.json();

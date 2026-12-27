@@ -286,10 +286,8 @@ def solve_cmyk_layers(
             inside_inner = (np.sqrt(iqx * iqx + iqy * iqy) <= r_inner + 1e-4) & (inner_w > 0) & (inner_h > 0)
             border_mask = footprint_mask & ~inside_inner
 
-            # Paint solid border color on simulated RGB preview
-            b_u8 = np.clip(np.rint(_hex_to_rgb01(border_hex) * 255.0), 0, 255).astype(np.uint8)
-            simulated_rgb[border_mask] = b_u8
-            # Zero out ink layer counts on border cells (3MF exporter fills them with border filament)
+            # Keep simulated_rgb 100% pure image so the 3D vector border frame never shrinks
+            # or bakes stale border pixels into the top texture!
             layer_counts[border_mask, :] = 0
 
         # Zero out ink layer counts outside rounded outer footprint (don't paint fake dark slate corners)

@@ -372,6 +372,9 @@ export function App() {
                 borderHeightMm={borderHeightMm}
                 borderColorHex={borderColorHex}
                 borderRadiusMm={borderRadiusMm}
+                buildVolumeX={settings?.build_volume_x ?? 200}
+                buildVolumeY={settings?.build_volume_y ?? 200}
+                buildVolumeZ={settings?.build_volume_z ?? 200}
                 onResize={(w, h) => {
                   setWidthMm(w);
                   setHeightMm(h);

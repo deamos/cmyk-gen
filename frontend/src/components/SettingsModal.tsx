@@ -17,12 +17,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSaved,
 }) => {
   const [url, setUrl] = useState(settings?.spoolman_url ?? "");
+  const [buildX, setBuildX] = useState(settings?.build_volume_x ?? 200);
+  const [buildY, setBuildY] = useState(settings?.build_volume_y ?? 200);
+  const [buildZ, setBuildZ] = useState(settings?.build_volume_z ?? 200);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     if (open) {
       setUrl(settings?.spoolman_url ?? "");
+      setBuildX(settings?.build_volume_x ?? 200);
+      setBuildY(settings?.build_volume_y ?? 200);
+      setBuildZ(settings?.build_volume_z ?? 200);
       setError("");
     }
   }, [open, settings]);
@@ -34,7 +40,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setSaving(true);
     setError("");
     try {
-      const updated = await updateSettings(url.trim());
+      const updated = await updateSettings({
+        spoolman_url: url.trim(),
+        build_volume_x: Math.max(50, Math.min(1000, buildX || 200)),
+        build_volume_y: Math.max(50, Math.min(1000, buildY || 200)),
+        build_volume_z: Math.max(50, Math.min(1000, buildZ || 200)),
+      });
       onSaved(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save settings");
@@ -92,6 +103,48 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
           )}
+
+          <div className="pt-3 border-t border-slate-800 space-y-2">
+            <div className="text-xs font-medium text-slate-200">Workspace Build Volume (mm)</div>
+            <div className="grid grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">X Bed</span>
+                <input
+                  type="number"
+                  min="50"
+                  max="1000"
+                  step="10"
+                  value={buildX}
+                  onChange={(e) => setBuildX(parseFloat(e.target.value) || 200)}
+                  className="w-full text-xs font-mono rounded-lg border border-slate-700 bg-slate-950 text-slate-100 px-2 py-1.5"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Y Bed</span>
+                <input
+                  type="number"
+                  min="50"
+                  max="1000"
+                  step="10"
+                  value={buildY}
+                  onChange={(e) => setBuildY(parseFloat(e.target.value) || 200)}
+                  className="w-full text-xs font-mono rounded-lg border border-slate-700 bg-slate-950 text-slate-100 px-2 py-1.5"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Z Height</span>
+                <input
+                  type="number"
+                  min="50"
+                  max="1000"
+                  step="10"
+                  value={buildZ}
+                  onChange={(e) => setBuildZ(parseFloat(e.target.value) || 200)}
+                  className="w-full text-xs font-mono rounded-lg border border-slate-700 bg-slate-950 text-slate-100 px-2 py-1.5"
+                />
+              </label>
+            </div>
+          </div>
 
           {error && <p className="text-xs text-rose-400">{error}</p>}
 

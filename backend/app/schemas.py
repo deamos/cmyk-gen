@@ -11,10 +11,16 @@ class SettingsOut(BaseModel):
     spoolman_connected: bool = False
     spoolman_version: str = ""
     spoolman_error: str = ""
+    build_volume_x: float = 200.0
+    build_volume_y: float = 200.0
+    build_volume_z: float = 200.0
 
 
 class SettingsUpdate(BaseModel):
     spoolman_url: Optional[str] = None
+    build_volume_x: Optional[float] = Field(default=None, ge=50.0, le=1000.0)
+    build_volume_y: Optional[float] = Field(default=None, ge=50.0, le=1000.0)
+    build_volume_z: Optional[float] = Field(default=None, ge=50.0, le=1000.0)
 
 
 class FilamentChannel(BaseModel):

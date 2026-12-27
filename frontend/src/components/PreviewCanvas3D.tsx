@@ -20,6 +20,9 @@ interface PreviewCanvas3DProps {
   borderHeightMm: number;
   borderColorHex: string;
   borderRadiusMm: number;
+  buildVolumeX: number;
+  buildVolumeY: number;
+  buildVolumeZ: number;
   onResize: (widthMm: number, heightMm: number) => void;
   onUploadFile: (file: File) => void;
 }
@@ -96,6 +99,9 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   borderHeightMm,
   borderColorHex,
   borderRadiusMm,
+  buildVolumeX,
+  buildVolumeY,
+  buildVolumeZ,
   onResize,
   onUploadFile,
 }) => {
@@ -123,15 +129,17 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   resizeRef.current = { widthMm, heightMm, lockAspect, onResize };
 
   // Persistent Three.js scene objects (created once, updated instantaneously on prop changes!)
-  const sceneCtxRef = useRef<{
+    const sceneCtxRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
     modelGroup: THREE.Group;
+    bedGroup: THREE.Group;
     handleMeshes: THREE.Mesh[];
     loader: THREE.TextureLoader;
     disposables: Array<{ dispose: () => void }>;
+    bedDisposables: Array<{ dispose: () => void }>;
     textures: THREE.Texture[];
   } | null>(null);
 
@@ -176,9 +184,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     keyLight.position.set(140, 220, 140);
     scene.add(keyLight);
 
-    const gridHelper = new THREE.GridHelper(320, 16, 0x334155, 0x1e293b);
-    gridHelper.position.y = -0.05;
-    scene.add(gridHelper);
+    const bedGroup = new THREE.Group();
+    scene.add(bedGroup);
 
     const modelGroup = new THREE.Group();
     scene.add(modelGroup);
@@ -199,9 +206,11 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       camera,
       controls,
       modelGroup,
+      bedGroup,
       handleMeshes,
       loader: new THREE.TextureLoader(),
       disposables: [] as Array<{ dispose: () => void }>,
+      bedDisposables: [] as Array<{ dispose: () => void }>,
       textures: [] as THREE.Texture[],
     };
     sceneCtxRef.current = ctxObj;
@@ -309,10 +318,40 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       cachedTopTexRef.current = null;
       ctxObj.textures.forEach((t) => t.dispose());
       ctxObj.disposables.forEach((d) => d.dispose());
+      ctxObj.bedDisposables.forEach((d) => d.dispose());
       renderer.dispose();
       sceneCtxRef.current = null;
     };
   }, []);
+
+  // Update workspace build plate rectangle whenever build volume settings change
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    const { bedGroup } = ctx;
+    while (bedGroup.children.length > 0) bedGroup.remove(bedGroup.children[0]);
+    ctx.bedDisposables.forEach((d) => d.dispose());
+    ctx.bedDisposables = [];
+
+    const maxBed = Math.max(buildVolumeX, buildVolumeY, 100);
+    const grid = new THREE.GridHelper(maxBed, Math.round(maxBed / 20), 0x334155, 0x1e293b);
+    grid.position.y = -0.05;
+    grid.scale.set(buildVolumeX / maxBed, 1, buildVolumeY / maxBed);
+    bedGroup.add(grid);
+
+    const hbx = buildVolumeX / 2;
+    const hby = buildVolumeY / 2;
+    const bedPts = [
+      new THREE.Vector3(-hbx, 0, -hby),
+      new THREE.Vector3(hbx, 0, -hby),
+      new THREE.Vector3(hbx, 0, hby),
+      new THREE.Vector3(-hbx, 0, hby),
+    ];
+    const borderGeo = new THREE.BufferGeometry().setFromPoints(bedPts);
+    const borderMat = new THREE.LineBasicMaterial({ color: 0x475569 });
+    bedGroup.add(new THREE.LineLoop(borderGeo, borderMat));
+    ctx.bedDisposables.push(grid.geometry as THREE.BufferGeometry, borderGeo, borderMat);
+  }, [buildVolumeX, buildVolumeY, buildVolumeZ]);
 
   // Update model geometry & materials instantaneously on any prop change (no renderer teardown!)
   useEffect(() => {
@@ -328,9 +367,15 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     ctx.textures.forEach((t) => t.dispose());
     ctx.textures = [];
 
-    // Position the 4 interactive corner resize handles around the model footprint
-    const hw = widthMm / 2;
-    const hh = heightMm / 2;
+    const effectiveRadius = borderEnabled ? Math.max(0, borderRadiusMm) : 0;
+    const effectiveBorderThick = borderEnabled ? Math.max(0, borderThicknessMm) : 0;
+    // Outer footprint expands outward around the image so adding a border NEVER shrinks the image!
+    const outerW = widthMm + 2 * effectiveBorderThick;
+    const outerH = heightMm + 2 * effectiveBorderThick;
+
+    // Position the 4 interactive corner resize handles around the outer model footprint
+    const hw = outerW / 2;
+    const hh = outerH / 2;
     CORNER_DEFS.forEach((def, idx) => {
       handleMeshes[idx].position.set(def.sx * (hw + 2.5), 1.1, def.sz * (hh + 2.5));
       handleMeshes[idx].visible = Boolean(previewDataUrl || preview3d);
@@ -340,19 +385,18 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     const snappedBaseMm = baseLayers * lh;
     const visibleBaseMm = Math.min(snappedBaseMm, sliceMm);
     const visibleColorMm = Math.max(0, Math.min(colorStackLayers * lh, sliceMm - visibleBaseMm));
-    const effectiveRadius = borderEnabled ? Math.max(0, borderRadiusMm) : 0;
-    const effectiveBorderThick = borderEnabled ? Math.max(0, borderThicknessMm) : 0;
-    const visibleBorderH = borderEnabled
-      ? Math.max(0, Math.min(Math.max(colorStackLayers * lh, borderHeightMm), sliceMm - visibleBaseMm))
+    // Border starts flush on the build plate (y = 0) and is completely INDEPENDENT of base thickness!
+    const visibleBorderH = borderEnabled && effectiveBorderThick > 0.05
+      ? Math.max(0, Math.min(borderHeightMm, sliceMm))
       : 0;
 
-    // 1. Smooth vector Base Slab (ExtrudeGeometry matches borderRadiusMm cleanly — zero square corners!)
+    // 1. Base Slab strictly under the image footprint (widthMm x heightMm, y = 0 .. visibleBaseMm)
     if (visibleBaseMm > 0.005) {
-      const baseShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
+      const baseShape = makeRoundedRectShape(widthMm, heightMm, 0);
       const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
         depth: visibleBaseMm,
         bevelEnabled: false,
-        curveSegments: 24,
+        curveSegments: 1,
       });
       baseGeo.rotateX(-Math.PI / 2);
       const baseMat = new THREE.MeshStandardMaterial({
@@ -360,21 +404,17 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         roughness: 0.72,
         metalness: 0.05,
       });
-      const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-      modelGroup.add(baseMesh);
+      modelGroup.add(new THREE.Mesh(baseGeo, baseMat));
 
       const baseEdges = new THREE.EdgesGeometry(baseGeo, 25);
       const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.65 });
       modelGroup.add(new THREE.LineSegments(baseEdges, baseEdgeMat));
-
       ctx.disposables.push(baseGeo, baseMat, baseEdges, baseEdgeMat);
     }
 
-    // 2. Inner CMYK Color Stack seated flush on top of Base Slab
-    const innerW = Math.max(1, widthMm - 2 * effectiveBorderThick);
-    const innerH = Math.max(1, heightMm - 2 * effectiveBorderThick);
+    // 2. CMYK Color Stack — ALWAYS keeps exact image size (widthMm x heightMm)!
     if (visibleColorMm > 0.005) {
-      const colorGeo = new THREE.BoxGeometry(innerW, visibleColorMm, innerH);
+      const colorGeo = new THREE.BoxGeometry(widthMm, visibleColorMm, heightMm);
       const makeSideMat = (dataUrl: string | undefined) => {
         if (!dataUrl || effectiveBorderThick > 0.05) {
           return new THREE.MeshStandardMaterial({
@@ -434,11 +474,10 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       ctx.disposables.push(colorGeo, matEast, matWest, matSouth, matNorth, topMat, bottomMat);
     }
 
-    // 3. Smooth Vector Solid Color Border Frame (ExtrudeGeometry with exact Thickness, Height & Radius!)
+    // 3. Outer Smooth Vector Border Frame (y = 0 .. borderHeightMm, independent of base thickness!)
     if (borderEnabled && effectiveBorderThick > 0.05 && visibleBorderH > 0.005) {
-      const outerShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
-      const innerR = Math.max(0, effectiveRadius - effectiveBorderThick);
-      outerShape.holes.push(makeRoundedRectHole(innerW, innerH, innerR));
+      const outerShape = makeRoundedRectShape(outerW, outerH, effectiveRadius);
+      outerShape.holes.push(makeRoundedRectHole(widthMm, heightMm, 0));
 
       const borderGeo = new THREE.ExtrudeGeometry(outerShape, {
         depth: visibleBorderH,
@@ -452,16 +491,16 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         metalness: 0.05,
       });
       const borderMesh = new THREE.Mesh(borderGeo, borderMat);
-      borderMesh.position.y = visibleBaseMm;
+      borderMesh.position.y = 0; // Always sits directly on the build plate!
       modelGroup.add(borderMesh);
 
       ctx.disposables.push(borderGeo, borderMat);
     }
 
-    // Subtle emerald seam line between Base and Color Stack
-    if (visibleBaseMm > 0.005 && (visibleColorMm > 0.005 || visibleBorderH > 0.005)) {
-      const seamShape = makeRoundedRectShape(widthMm + 0.16, heightMm + 0.16, effectiveRadius);
-      const pts = seamShape.getPoints(24).map((p) => new THREE.Vector3(p.x, visibleBaseMm, -p.y));
+    // Subtle emerald seam line between Base and Color Stack (around image footprint)
+    if (visibleBaseMm > 0.005 && visibleColorMm > 0.005) {
+      const seamShape = makeRoundedRectShape(widthMm + 0.14, heightMm + 0.14, 0);
+      const pts = seamShape.getPoints(4).map((p) => new THREE.Vector3(p.x, visibleBaseMm, -p.y));
       const seamGeo = new THREE.BufferGeometry().setFromPoints(pts);
       const seamMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
       modelGroup.add(new THREE.LineLoop(seamGeo, seamMat));

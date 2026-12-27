@@ -5,6 +5,9 @@ export interface SettingsOut {
   spoolman_connected: boolean;
   spoolman_version: string;
   spoolman_error: string;
+  build_volume_x: number;
+  build_volume_y: number;
+  build_volume_z: number;
 }
 
 export interface SpoolmanSpool {

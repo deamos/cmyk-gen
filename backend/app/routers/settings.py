@@ -16,16 +16,30 @@ _HEALTH_CACHE_TTL_SEC = 10.0
 _health_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
-def _read_settings_sync() -> str:
+def _read_settings_sync() -> tuple[str, float, float, float]:
     with db_session() as db:
-        return get_app_setting(db, "spoolman_url", settings.default_spoolman_url)
+        url = get_app_setting(db, "spoolman_url", settings.default_spoolman_url)
+        bx = float(get_app_setting(db, "build_volume_x", "200") or 200.0)
+        by = float(get_app_setting(db, "build_volume_y", "200") or 200.0)
+        bz = float(get_app_setting(db, "build_volume_z", "200") or 200.0)
+        return url, bx, by, bz
 
 
-def _write_settings_sync(spoolman_url: str | None) -> str:
+def _write_settings_sync(payload: SettingsUpdate) -> tuple[str, float, float, float]:
     with db_session() as db:
-        if spoolman_url is not None:
-            set_app_setting(db, "spoolman_url", spoolman_url)
-        return get_app_setting(db, "spoolman_url", settings.default_spoolman_url)
+        if payload.spoolman_url is not None:
+            set_app_setting(db, "spoolman_url", payload.spoolman_url.strip().rstrip("/"))
+        if payload.build_volume_x is not None:
+            set_app_setting(db, "build_volume_x", str(payload.build_volume_x))
+        if payload.build_volume_y is not None:
+            set_app_setting(db, "build_volume_y", str(payload.build_volume_y))
+        if payload.build_volume_z is not None:
+            set_app_setting(db, "build_volume_z", str(payload.build_volume_z))
+        url = get_app_setting(db, "spoolman_url", settings.default_spoolman_url)
+        bx = float(get_app_setting(db, "build_volume_x", "200") or 200.0)
+        by = float(get_app_setting(db, "build_volume_y", "200") or 200.0)
+        bz = float(get_app_setting(db, "build_volume_z", "200") or 200.0)
+        return url, bx, by, bz
 
 
 async def _get_cached_spoolman_health(url: str, force_refresh: bool = False) -> dict[str, Any]:
@@ -41,25 +55,31 @@ async def _get_cached_spoolman_health(url: str, force_refresh: bool = False) -> 
 
 @router.get("", response_model=SettingsOut)
 async def get_settings():
-    url = await asyncio.to_thread(_read_settings_sync)
+    url, bx, by, bz = await asyncio.to_thread(_read_settings_sync)
     health = await _get_cached_spoolman_health(url)
     return SettingsOut(
         spoolman_url=url,
         spoolman_connected=health["connected"],
         spoolman_version=health["version"],
         spoolman_error=health["error"],
+        build_volume_x=bx,
+        build_volume_y=by,
+        build_volume_z=bz,
     )
 
 
 @router.patch("", response_model=SettingsOut)
 async def update_settings(payload: SettingsUpdate):
-    clean_url = payload.spoolman_url.strip().rstrip("/") if payload.spoolman_url is not None else None
-    url = await asyncio.to_thread(_write_settings_sync, clean_url)
-    _health_cache.clear()
-    health = await _get_cached_spoolman_health(url, force_refresh=True)
+    url, bx, by, bz = await asyncio.to_thread(_write_settings_sync, payload)
+    if payload.spoolman_url is not None:
+        _health_cache.clear()
+    health = await _get_cached_spoolman_health(url, force_refresh=payload.spoolman_url is not None)
     return SettingsOut(
         spoolman_url=url,
         spoolman_connected=health["connected"],
         spoolman_version=health["version"],
         spoolman_error=health["error"],
+        build_volume_x=bx,
+        build_volume_y=by,
+        build_volume_z=bz,
     )
