@@ -11,6 +11,7 @@ interface PrintStackPanelProps {
   spoolmanSpools: SpoolmanSpool[];
   dither: boolean;
   maxColors: number;
+  saturation: number;
   borderEnabled: boolean;
   borderThicknessMm: number;
   borderHeightMm: number;
@@ -21,6 +22,7 @@ interface PrintStackPanelProps {
   onChangeBaseFilament: (ch: FilamentChannel) => void;
   onChangeDither: (val: boolean) => void;
   onChangeMaxColors: (count: number) => void;
+  onChangeSaturation: (val: number) => void;
   onChangeBorderEnabled: (val: boolean) => void;
   onChangeBorderThickness: (mm: number) => void;
   onChangeBorderHeight: (mm: number) => void;
@@ -38,6 +40,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   spoolmanSpools,
   dither,
   maxColors,
+  saturation,
   borderEnabled,
   borderThicknessMm,
   borderHeightMm,
@@ -48,6 +51,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeBaseFilament,
   onChangeDither,
   onChangeMaxColors,
+  onChangeSaturation,
   onChangeBorderEnabled,
   onChangeBorderThickness,
   onChangeBorderHeight,
@@ -400,6 +404,22 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
               {n}
             </button>
           ))}
+        </div>
+
+        <div className="space-y-1 pt-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300">Color Vibrance</span>
+            <span className="font-mono tabular-nums text-emerald-400">{Math.round(saturation * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min="0.6"
+            max="1.8"
+            step="0.05"
+            value={saturation}
+            onChange={(e) => onChangeSaturation(parseFloat(e.target.value))}
+            className="w-full"
+          />
         </div>
       </div>
 

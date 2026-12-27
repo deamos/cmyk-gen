@@ -71,6 +71,7 @@ class PrintParameters(BaseModel):
     pixel_size_mm: float = Field(default=0.25, ge=0.10, le=2.00)
     dither: bool = True
     max_colors: int = Field(default=16, ge=4, le=64)
+    saturation: float = Field(default=1.1, ge=0.5, le=2.0)
     border_enabled: bool = False
     border_thickness_mm: float = Field(default=2.0, ge=0.0, le=30.0)
     border_height_mm: float = Field(default=2.0, ge=0.0, le=30.0)

@@ -66,6 +66,7 @@ export function App() {
   const [pixelSizeMm, setPixelSizeMm] = useState(0.25);
   const [dither, setDither] = useState(true);
   const [maxColors, setMaxColors] = useState(16);
+  const [saturation, setSaturation] = useState(1.1);
   const [borderEnabled, setBorderEnabled] = useState(false);
   const [borderThicknessMm, setBorderThicknessMm] = useState(2.0);
   const [borderHeightMm, setBorderHeightMm] = useState(2.0);
@@ -111,6 +112,7 @@ export function App() {
       pixel_size_mm: pixelSizeMm,
       dither,
       max_colors: maxColors,
+      saturation,
       border_enabled: borderEnabled,
       border_thickness_mm: borderThicknessMm,
       border_height_mm: borderHeightMm,
@@ -128,6 +130,7 @@ export function App() {
       pixelSizeMm,
       dither,
       maxColors,
+      saturation,
       borderEnabled,
       borderThicknessMm,
       borderHeightMm,
@@ -302,6 +305,7 @@ export function App() {
             spoolmanSpools={spoolmanSpools}
             dither={dither}
             maxColors={maxColors}
+            saturation={saturation}
             onChangeLayerHeight={(lh) => {
               setLayerHeightMm(lh);
               setTotalThicknessMm((prev) => clampTotalThickness(prev, baseThicknessMm, lh));
@@ -314,6 +318,7 @@ export function App() {
             onChangeBaseFilament={setBaseFilament}
             onChangeDither={setDither}
             onChangeMaxColors={setMaxColors}
+            onChangeSaturation={setSaturation}
             borderEnabled={borderEnabled}
             borderThicknessMm={borderThicknessMm}
             borderHeightMm={borderHeightMm}

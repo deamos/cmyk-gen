@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 from ..config import settings
 from ..schemas import FilamentChannel, FilamentUsageEstimate, PrintParameters
@@ -236,11 +236,13 @@ def solve_cmyk_layers(
     palette_srgb = np.stack([_hex_to_rgb01(ch.color_hex) for ch in color_channels], axis=0)
 
     # Quantize to a clean, smooth mixed-color palette (default 16, configurable 4..64).
-    # Pillow ignores dither=FLOYDSTEINBERG during MEDIANCUT creation unless applied in a second
-    # pass with `palette=pal_img`, so run both passes when dithering is enabled.
+    # FASTOCTREE preserves minority vibrant hues and deep blacks better than MEDIANCUT on photos.
+    # Pillow ignores dither=FLOYDSTEINBERG during palette creation unless applied in a second pass.
     src_pil = Image.fromarray(rgb_u8, mode="RGB")
+    if abs(params.saturation - 1.0) > 0.01:
+        src_pil = ImageEnhance.Color(src_pil).enhance(float(params.saturation))
     target_colors = max(4, min(64, int(params.max_colors)))
-    pal_img = src_pil.quantize(colors=target_colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    pal_img = src_pil.quantize(colors=target_colors, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
     if params.dither:
         q_pil = src_pil.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
     else:
