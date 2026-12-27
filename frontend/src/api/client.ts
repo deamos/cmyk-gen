@@ -89,6 +89,27 @@ export async function fetchPreview(
   return resp.json();
 }
 
+export async function cropProjectImage(
+  projectId: string,
+  crop: { x: number; y: number; w: number; h: number }
+): Promise<ProjectUploadResponse> {
+  const resp = await fetch(`/api/projects/${projectId}/crop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(crop),
+  });
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return resp.json();
+}
+
+export async function resetProjectCrop(projectId: string): Promise<ProjectUploadResponse> {
+  const resp = await fetch(`/api/projects/${projectId}/reset-crop`, {
+    method: "POST",
+  });
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return resp.json();
+}
+
 export async function download3mf(
   projectId: string,
   params: PrintParameters,

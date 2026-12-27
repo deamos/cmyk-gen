@@ -103,6 +103,7 @@ class ProjectStore:
         pdir.mkdir(parents=True, exist_ok=True)
 
         rgba.save(pdir / "original.png", format="PNG")
+        rgba.save(pdir / "source_full.png", format="PNG")
         width_px, height_px = rgba.size
         meta = ImageMetadata(
             project_id=project_id,
@@ -131,6 +132,42 @@ class ProjectStore:
     def get_image(self, project_id: str) -> Image.Image:
         with Image.open(self.get_image_path(project_id)) as img:
             return img.convert("RGBA").copy()
+
+    def crop_image(self, project_id: str, x: float, y: float, w: float, h: float) -> ImageMetadata:
+        """Crop the current lossless original.png using normalized [0..1] coordinates."""
+        pdir = self._project_dir(project_id)
+        meta = self.get_metadata(project_id)
+        with Image.open(pdir / "original.png") as img:
+            rgba = img.convert("RGBA")
+            iw, ih = rgba.size
+            left = max(0, min(iw - 2, int(round(x * iw))))
+            top = max(0, min(ih - 2, int(round(y * ih))))
+            right = max(left + 2, min(iw, int(round((x + w) * iw))))
+            bottom = max(top + 2, min(ih, int(round((y + h) * ih))))
+            cropped = rgba.crop((left, top, right, bottom))
+            cropped.save(pdir / "original.png", format="PNG")
+            nw, nh = cropped.size
+        meta.width_px = nw
+        meta.height_px = nh
+        meta.aspect_ratio = round(nw / max(1, nh), 6)
+        (pdir / "meta.json").write_text(json.dumps(asdict(meta)), encoding="utf-8")
+        return meta
+
+    def reset_crop(self, project_id: str) -> ImageMetadata:
+        """Restore the uncropped full-resolution upload."""
+        pdir = self._project_dir(project_id)
+        src = pdir / "source_full.png"
+        if not src.exists():
+            return self.get_metadata(project_id)
+        meta = self.get_metadata(project_id)
+        shutil.copyfile(src, pdir / "original.png")
+        with Image.open(pdir / "original.png") as img:
+            nw, nh = img.size
+        meta.width_px = nw
+        meta.height_px = nh
+        meta.aspect_ratio = round(nw / max(1, nh), 6)
+        (pdir / "meta.json").write_text(json.dumps(asdict(meta)), encoding="utf-8")
+        return meta
 
     def delete(self, project_id: str) -> bool:
         pdir = self._project_dir(project_id)

@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
 import {
+  cropProjectImage,
   download3mf,
   fetchPreview,
   getSettings,
   listPresets,
   listSpoolmanSpools,
   recommendCmykFromSpoolman,
+  resetProjectCrop,
   uploadProjectImage,
 } from "./api/client";
 import { DimensionsPanel } from "./components/DimensionsPanel";
@@ -181,6 +183,34 @@ export function App() {
       setHeightMm(nextH);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Image upload failed");
+    }
+  };
+
+  const handleApplyCrop = async (crop: { x: number; y: number; w: number; h: number }) => {
+    if (!project) return;
+    setErrorMsg("");
+    try {
+      const updated = await cropProjectImage(project.project_id, crop);
+      const nextH = Number((widthMm / Math.max(0.1, updated.aspect_ratio)).toFixed(1));
+      setProject(updated);
+      setHeightMm(nextH);
+      setBaseHeightMm(nextH);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Crop failed");
+    }
+  };
+
+  const handleResetCrop = async () => {
+    if (!project) return;
+    setErrorMsg("");
+    try {
+      const updated = await resetProjectCrop(project.project_id);
+      const nextH = Number((widthMm / Math.max(0.1, updated.aspect_ratio)).toFixed(1));
+      setProject(updated);
+      setHeightMm(nextH);
+      setBaseHeightMm(nextH);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Reset crop failed");
     }
   };
 
@@ -368,6 +398,8 @@ export function App() {
                   setWidthMm(w);
                   setHeightMm(h);
                 }}
+                onApplyCrop={handleApplyCrop}
+                onResetCrop={handleResetCrop}
               />
             ) : (
               <PreviewCanvas3D
@@ -402,6 +434,8 @@ export function App() {
               widthMm={widthMm}
               heightMm={heightMm}
               layerHeightMm={layerHeightMm}
+              sourceWidthPx={project?.width_px}
+              sourceHeightPx={project?.height_px}
               preview={preview}
             />
           </div>

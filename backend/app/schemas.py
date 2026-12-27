@@ -101,6 +101,14 @@ class ProjectUploadResponse(BaseModel):
     original_url: str
 
 
+class CropRequest(BaseModel):
+    """Normalized crop box in [0.0, 1.0] relative to the current original image."""
+    x: float = Field(ge=0.0, lt=1.0)
+    y: float = Field(ge=0.0, lt=1.0)
+    w: float = Field(gt=0.01, le=1.0)
+    h: float = Field(gt=0.01, le=1.0)
+
+
 class PreviewResponse(BaseModel):
     preview_data_url: str
     snapped_base_mm: float

@@ -5,6 +5,8 @@ interface StatsBarProps {
   widthMm: number;
   heightMm: number;
   layerHeightMm: number;
+  sourceWidthPx?: number;
+  sourceHeightPx?: number;
   preview: PreviewResponse | null;
 }
 
@@ -12,6 +14,8 @@ export const StatsBar: React.FC<StatsBarProps> = ({
   widthMm,
   heightMm,
   layerHeightMm,
+  sourceWidthPx,
+  sourceHeightPx,
   preview,
 }) => {
   if (!preview) {
@@ -33,7 +37,8 @@ export const StatsBar: React.FC<StatsBarProps> = ({
           {preview.color_layers} color)
         </span>
         <span className="text-slate-400">
-          {preview.grid_w} × {preview.grid_h} grid · {preview.active_slot_count} filaments
+          {sourceWidthPx && sourceHeightPx ? `Source: ${sourceWidthPx}×${sourceHeightPx}px · ` : ""}
+          Grid: {preview.grid_w}×{preview.grid_h} · {preview.active_slot_count} filaments
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
