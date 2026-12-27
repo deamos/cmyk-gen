@@ -68,7 +68,7 @@ export function App() {
   const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
   const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
   const [dither, setDither] = useState(true);
-  const [despeckle, setDespeckle] = useState(true);
+  const [despeckle, setDespeckle] = useState(false);
   const [maxColors, setMaxColors] = useState(16);
   const [saturation, setSaturation] = useState(1.1);
   const [borderEnabled, setBorderEnabled] = useState(false);
