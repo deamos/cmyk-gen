@@ -1,0 +1,104 @@
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field
+
+
+FilamentRole = Literal["cyan", "magenta", "yellow", "white", "black", "base"]
+
+
+class SettingsOut(BaseModel):
+    spoolman_url: str = ""
+    spoolman_connected: bool = False
+    spoolman_version: str = ""
+    spoolman_error: str = ""
+
+
+class SettingsUpdate(BaseModel):
+    spoolman_url: Optional[str] = None
+
+
+class FilamentChannel(BaseModel):
+    role: FilamentRole
+    name: str
+    vendor: str = ""
+    material: str = "PLA"
+    color_hex: str
+    transmission_distance: float = Field(default=3.5, gt=0.1, le=50.0)
+    density: float = Field(default=1.24, gt=0.1, le=10.0)
+    spool_id: Optional[int] = None
+    remaining_weight: Optional[float] = None
+    match_score: Optional[float] = None
+
+
+class FilamentPreset(BaseModel):
+    id: str
+    name: str
+    brand: str
+    builtin: bool = True
+    channels: dict[str, FilamentChannel]
+
+
+class CreatePresetRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    brand: str = Field(default="Custom", max_length=128)
+    channels: dict[str, FilamentChannel]
+
+
+class CmykRecommendationRequest(BaseModel):
+    material_filter: Optional[str] = None
+    include_empty: bool = False
+
+
+class CmykRecommendationResponse(BaseModel):
+    selected: dict[str, Optional[FilamentChannel]]
+    alternatives: dict[str, list[FilamentChannel]]
+    warnings: list[str] = Field(default_factory=list)
+    total_spools_evaluated: int = 0
+
+
+class PrintParameters(BaseModel):
+    width_mm: float = Field(ge=10.0, le=500.0)
+    height_mm: float = Field(ge=10.0, le=500.0)
+    total_thickness_mm: float = Field(default=2.40, ge=0.08, le=30.0)
+    layer_height_mm: float = Field(default=0.08, ge=0.04, le=0.40)
+    base_thickness_mm: float = Field(default=0.40, ge=0.0, le=10.0)
+    pixel_size_mm: float = Field(default=0.40, ge=0.20, le=2.00)
+    dither: bool = True
+    filaments: dict[str, FilamentChannel]
+    base_filament: FilamentChannel
+
+
+class FilamentUsageEstimate(BaseModel):
+    role: str
+    name: str
+    color_hex: str
+    volume_mm3: float
+    grams: float
+    layer_count: int
+
+
+class ProjectUploadResponse(BaseModel):
+    project_id: str
+    filename: str
+    format: str
+    width_px: int
+    height_px: int
+    aspect_ratio: float
+    has_alpha: bool
+    original_url: str
+
+
+class PreviewResponse(BaseModel):
+    preview_data_url: str
+    snapped_base_mm: float
+    snapped_total_mm: float
+    base_layers: int
+    color_layers: int
+    total_layers: int
+    grid_w: int
+    grid_h: int
+    voxel_xy_mm: float
+    active_slot_count: int
+    base_merged_with: Optional[str] = None
+    filament_estimates: list[FilamentUsageEstimate]
+    preview_3d: dict

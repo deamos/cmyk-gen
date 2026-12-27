@@ -1,0 +1,341 @@
+import io
+import math
+from dataclasses import dataclass
+from typing import Optional
+
+import numpy as np
+from PIL import Image
+
+from ..config import settings
+from ..schemas import FilamentChannel, FilamentUsageEstimate, PrintParameters
+from .image_ingest import prepare_working_rgb
+from .spoolman import normalize_hex_color
+
+
+@dataclass
+class SolvedLayerStack:
+    grid_w: int
+    grid_h: int
+    width_mm: float
+    height_mm: float
+    voxel_xy_mm: float
+    layer_height_mm: float
+    base_layers: int
+    color_layers: int
+    total_layers: int
+    snapped_base_mm: float
+    snapped_total_mm: float
+    base_filament: FilamentChannel
+    base_merged_with: Optional[str]
+    # Ordered bottom-to-top color channels emitted on top of the base slab
+    color_channels: list[FilamentChannel]
+    # Shape (grid_h, grid_w, len(color_channels)), int16 layer count per pixel per channel
+    layer_counts: np.ndarray
+    simulated_rgb: np.ndarray
+    filament_estimates: list[FilamentUsageEstimate]
+    active_slot_count: int
+
+
+def _hex_to_rgb01(hex_color: str) -> np.ndarray:
+    norm = normalize_hex_color(hex_color).lstrip("#")
+    return np.array(
+        [int(norm[0:2], 16) / 255.0, int(norm[2:4], 16) / 255.0, int(norm[4:6], 16) / 255.0],
+        dtype=np.float32,
+    )
+
+
+def _srgb_to_linear(rgb: np.ndarray) -> np.ndarray:
+    return np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def _linear_to_srgb(rgb: np.ndarray) -> np.ndarray:
+    clipped = np.clip(rgb, 0.0, 1.0)
+    return np.where(clipped <= 0.0031308, clipped * 12.92, 1.055 * (clipped ** (1.0 / 2.4)) - 0.055).astype(np.float32)
+
+
+def snap_print_stack(
+    total_thickness_mm: float,
+    base_thickness_mm: float,
+    layer_height_mm: float,
+) -> tuple[int, int, float, float]:
+    """
+    Snap base and total thicknesses cleanly to integer multiples of layer_height_mm.
+    Always enforces at least 1 color layer on top of base_layers.
+    Returns (base_layers, color_layers, snapped_base_mm, snapped_total_mm).
+    """
+    lh = max(0.04, min(0.40, float(layer_height_mm)))
+    base_layers = max(0, int(round(max(0.0, float(base_thickness_mm)) / lh)))
+    total_layers = max(base_layers + 1, int(round(max(lh, float(total_thickness_mm)) / lh)))
+    color_layers = total_layers - base_layers
+    snapped_base_mm = round(base_layers * lh, 4)
+    snapped_total_mm = round(total_layers * lh, 4)
+    return base_layers, color_layers, snapped_base_mm, snapped_total_mm
+
+
+def _compute_grid_dimensions(
+    width_mm: float,
+    height_mm: float,
+    pixel_size_mm: float,
+    max_grid_cells: int,
+) -> tuple[int, int, float]:
+    voxel_xy = max(0.20, float(pixel_size_mm))
+    grid_w = max(2, int(round(width_mm / voxel_xy)))
+    grid_h = max(2, int(round(height_mm / voxel_xy)))
+    if grid_w * grid_h > max_grid_cells:
+        scale = math.sqrt((grid_w * grid_h) / float(max_grid_cells))
+        voxel_xy *= scale
+        grid_w = max(2, int(math.floor(width_mm / voxel_xy)))
+        grid_h = max(2, int(math.floor(height_mm / voxel_xy)))
+    return grid_w, grid_h, round(voxel_xy, 5)
+
+
+def _floyd_steinberg_quantize(values: np.ndarray, max_level: int) -> np.ndarray:
+    """Apply Floyd-Steinberg dithering to a 2D float32 array in [0, max_level]."""
+    h, w = values.shape
+    work = values.astype(np.float32, copy=True)
+    out = np.zeros((h, w), dtype=np.int16)
+    for y in range(h):
+        for x in range(w):
+            old = work[y, x]
+            new = float(np.clip(round(old), 0, max_level))
+            out[y, x] = int(new)
+            err = old - new
+            if err == 0.0:
+                continue
+            if x + 1 < w:
+                work[y, x + 1] += err * (7.0 / 16.0)
+            if y + 1 < h:
+                if x > 0:
+                    work[y + 1, x - 1] += err * (3.0 / 16.0)
+                work[y + 1, x] += err * (5.0 / 16.0)
+                if x + 1 < w:
+                    work[y + 1, x + 1] += err * (1.0 / 16.0)
+    return out
+
+
+def _filaments_match(a: FilamentChannel, b: FilamentChannel) -> bool:
+    return (
+        normalize_hex_color(a.color_hex) == normalize_hex_color(b.color_hex)
+        and (a.spool_id == b.spool_id or (a.spool_id is None and b.spool_id is None))
+    )
+
+
+def solve_cmyk_layers(
+    img: Image.Image,
+    params: PrintParameters,
+    max_grid_cells: Optional[int] = None,
+) -> SolvedLayerStack:
+    """
+    Ambient-lit subtractive CMYK layer solver.
+    Models everyday viewing: ambient light travels through thin translucent CMYK filament layers,
+    reflects off the solid base plate (base_thickness_mm + base_color), and returns to the viewer.
+    """
+    cap = settings.max_grid_cells if max_grid_cells is None else max_grid_cells
+    base_layers, color_layers, snapped_base_mm, snapped_total_mm = snap_print_stack(
+        params.total_thickness_mm, params.base_thickness_mm, params.layer_height_mm
+    )
+    grid_w, grid_h, voxel_xy_mm = _compute_grid_dimensions(
+        params.width_mm, params.height_mm, params.pixel_size_mm, cap
+    )
+
+    rgb_u8 = prepare_working_rgb(img, grid_w, grid_h, params.base_filament.color_hex)
+    rgb = rgb_u8.astype(np.float32) / 255.0
+
+    cyan_ch = params.filaments["cyan"]
+    magenta_ch = params.filaments["magenta"]
+    yellow_ch = params.filaments["yellow"]
+    white_ch = params.filaments.get("white")
+    black_ch = params.filaments.get("black")
+
+    # Separate sRGB into subtractive CMY (+ optional K shadow channel for deeper ambient blacks)
+    r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+    if black_ch is not None:
+        k_raw = 1.0 - np.maximum(np.maximum(r, g), b)
+        denom = np.maximum(1.0 - k_raw, 1e-4)
+        c_raw = np.clip((1.0 - r - k_raw) / denom, 0.0, 1.0)
+        m_raw = np.clip((1.0 - g - k_raw) / denom, 0.0, 1.0)
+        y_raw = np.clip((1.0 - b - k_raw) / denom, 0.0, 1.0)
+        # Keep most midtones chromatic; apply K cleanly for dark shadows
+        k_raw = np.clip(k_raw ** 1.15, 0.0, 1.0)
+    else:
+        c_raw = np.clip(1.0 - r, 0.0, 1.0)
+        m_raw = np.clip(1.0 - g, 0.0, 1.0)
+        y_raw = np.clip(1.0 - b, 0.0, 1.0)
+        k_raw = np.zeros_like(r)
+
+    # Order color channels bottom-to-top: Yellow -> Magenta -> Cyan -> (Black) -> (White cap)
+    # Placing lightest ink (Y) near base and darker inks above mirrors crisp subtractive reflectance.
+    color_channels: list[FilamentChannel] = [yellow_ch, magenta_ch, cyan_ch]
+    raw_maps: list[np.ndarray] = [y_raw, m_raw, c_raw]
+    if black_ch is not None:
+        color_channels.append(black_ch)
+        raw_maps.append(k_raw)
+
+    # Distribute layer budget proportionally when chromatic inks are absent (e.g. deep blacks)
+    num_ink = len(color_channels)
+    per_ch_cap = max(1, color_layers // num_ink)
+
+    ink_layers: list[np.ndarray] = []
+    for ch, raw in zip(color_channels, raw_maps):
+        # Allow black to use up to the full available budget where CMY aren't needed
+        cap_for_ch = max(per_ch_cap, min(color_layers, int(math.ceil(ch.transmission_distance / max(0.04, params.layer_height_mm))))) if ch.role == "black" else per_ch_cap
+        scaled = raw * float(cap_for_ch)
+        if params.dither and cap_for_ch <= 12:
+            quant = _floyd_steinberg_quantize(scaled, cap_for_ch)
+        else:
+            quant = np.clip(np.rint(scaled), 0, cap_for_ch).astype(np.int16)
+        ink_layers.append(quant)
+
+    # Enforce strict column height sum <= color_layers (trim excess starting from top ink if needed)
+    col_sum = np.zeros((grid_h, grid_w), dtype=np.int16)
+    for arr in ink_layers:
+        col_sum += arr
+    if np.any(col_sum > color_layers):
+        excess = np.maximum(0, col_sum - color_layers)
+        for i in range(len(ink_layers) - 1, -1, -1):
+            take = np.minimum(ink_layers[i], excess)
+            ink_layers[i] = ink_layers[i] - take
+            excess = excess - take
+            col_sum = col_sum - take
+
+    # Optional white backing filler sits UNDER the ink layers (directly on top of base)
+    # so the top surface stays flat while vivid CMYK+K inks remain exposed to ambient light.
+    if white_ch is not None:
+        white_layers = np.maximum(0, color_layers - col_sum).astype(np.int16)
+        color_channels = [white_ch, *color_channels]
+        ink_layers = [white_layers, *ink_layers]
+
+    layer_counts = np.stack(ink_layers, axis=-1).astype(np.int16)
+
+    # Ambient-lit two-pass Beer-Lambert / Kubelka-Munk optical simulation
+    base_rgb_lin = _srgb_to_linear(_hex_to_rgb01(params.base_filament.color_hex))
+    sim_lin = np.broadcast_to(base_rgb_lin, (grid_h, grid_w, 3)).copy()
+    lh = params.layer_height_mm
+
+    for idx, ch in enumerate(color_channels):
+        pigment_lin = _srgb_to_linear(_hex_to_rgb01(ch.color_hex))
+        td = max(0.2, float(ch.transmission_distance))
+        thickness = layer_counts[:, :, idx].astype(np.float32) * lh
+        if ch.role == "white":
+            # White backing underneath inks lifts dark bases toward a bright reflective substrate
+            alpha = (1.0 - np.exp(-2.3026 * thickness / td))[:, :, None]
+            sim_lin = sim_lin * (1.0 - alpha) + pigment_lin * alpha
+        else:
+            # Two-pass Beer-Lambert calibrated by standard Transmission Distance (1% at d = TD)
+            trans = np.exp(-4.6052 * thickness / td)[:, :, None]
+            attenuation = trans + (1.0 - trans) * pigment_lin
+            sim_lin = sim_lin * attenuation
+
+    simulated_rgb = np.clip(np.rint(_linear_to_srgb(sim_lin) * 255.0), 0, 255).astype(np.uint8)
+
+    # Check if base filament merges with an active color channel (avoids duplicate AMS/extruder slot)
+    base_merged_with: Optional[str] = None
+    for ch in color_channels:
+        if _filaments_match(params.base_filament, ch):
+            base_merged_with = ch.name
+            break
+
+    voxel_vol_mm3 = voxel_xy_mm * voxel_xy_mm * lh
+    estimates: list[FilamentUsageEstimate] = []
+    merged_base_vol = 0.0
+    if base_layers > 0:
+        base_vol = grid_w * grid_h * base_layers * voxel_vol_mm3
+        if base_merged_with is None:
+            base_grams = (base_vol * params.base_filament.density) / 1000.0
+            estimates.append(
+                FilamentUsageEstimate(
+                    role="base",
+                    name=params.base_filament.name,
+                    color_hex=normalize_hex_color(params.base_filament.color_hex),
+                    volume_mm3=round(base_vol, 2),
+                    grams=round(base_grams, 2),
+                    layer_count=base_layers,
+                )
+            )
+        else:
+            merged_base_vol = base_vol
+
+    for idx, ch in enumerate(color_channels):
+        voxels = int(layer_counts[:, :, idx].sum())
+        vol = voxels * voxel_vol_mm3
+        layers_used = int((layer_counts[:, :, idx] > 0).any() and layer_counts[:, :, idx].max() or 0)
+        if base_merged_with == ch.name and merged_base_vol > 0:
+            vol += merged_base_vol
+            layers_used += base_layers
+            merged_base_vol = 0.0
+        grams = (vol * ch.density) / 1000.0
+        estimates.append(
+            FilamentUsageEstimate(
+                role=ch.role,
+                name=ch.name,
+                color_hex=normalize_hex_color(ch.color_hex),
+                volume_mm3=round(vol, 2),
+                grams=round(grams, 2),
+                layer_count=layers_used,
+            )
+        )
+
+    active_slot_count = len([e for e in estimates if e.volume_mm3 > 0])
+
+    return SolvedLayerStack(
+        grid_w=grid_w,
+        grid_h=grid_h,
+        width_mm=float(params.width_mm),
+        height_mm=float(params.height_mm),
+        voxel_xy_mm=voxel_xy_mm,
+        layer_height_mm=lh,
+        base_layers=base_layers,
+        color_layers=color_layers,
+        total_layers=base_layers + color_layers,
+        snapped_base_mm=snapped_base_mm,
+        snapped_total_mm=snapped_total_mm,
+        base_filament=params.base_filament,
+        base_merged_with=base_merged_with,
+        color_channels=color_channels,
+        layer_counts=layer_counts,
+        simulated_rgb=simulated_rgb,
+        filament_estimates=estimates,
+        active_slot_count=active_slot_count,
+    )
+
+
+def render_preview_png(stack: SolvedLayerStack, max_width: int = 900) -> bytes:
+    img = Image.fromarray(stack.simulated_rgb, mode="RGB")
+    if img.width > max_width:
+        ratio = max_width / float(img.width)
+        img = img.resize((max_width, max(1, int(round(img.height * ratio)))), Image.Resampling.NEAREST)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def build_3d_preview_grid(stack: SolvedLayerStack, max_dim: int = 96) -> dict:
+    """Downsampled height & color grid for fast interactive Three.js 3D preview."""
+    scale = min(1.0, float(max_dim) / max(stack.grid_w, stack.grid_h))
+    out_w = max(2, int(round(stack.grid_w * scale)))
+    out_h = max(2, int(round(stack.grid_h * scale)))
+
+    color_img = Image.fromarray(stack.simulated_rgb, mode="RGB").resize((out_w, out_h), Image.Resampling.BILINEAR)
+    colors_arr = np.asarray(color_img, dtype=np.uint8)
+
+    # Height per column in mm
+    total_col_layers = stack.base_layers + stack.layer_counts.sum(axis=-1).astype(np.float32)
+    heights_arr = total_col_layers * stack.layer_height_mm
+    h_img = Image.fromarray(heights_arr.astype(np.float32), mode="F").resize((out_w, out_h), Image.Resampling.BILINEAR)
+    sampled_h = np.round(np.asarray(h_img, dtype=np.float32), 3)
+
+    return {
+        "grid_w": out_w,
+        "grid_h": out_h,
+        "width_mm": round(stack.width_mm, 2),
+        "height_mm": round(stack.height_mm, 2),
+        "snapped_base_mm": round(stack.snapped_base_mm, 3),
+        "snapped_total_mm": round(stack.snapped_total_mm, 3),
+        "base_layers": stack.base_layers,
+        "color_layers": stack.color_layers,
+        "total_layers": stack.total_layers,
+        "layer_height_mm": stack.layer_height_mm,
+        "base_color_hex": normalize_hex_color(stack.base_filament.color_hex),
+        "heights_mm": sampled_h.tolist(),
+        "colors_rgb": colors_arr.tolist(),
+    }

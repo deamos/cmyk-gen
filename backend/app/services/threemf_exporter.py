@@ -1,0 +1,387 @@
+import io
+import xml.etree.ElementTree as ET
+import zipfile
+from collections import Counter
+from typing import Optional
+
+import numpy as np
+
+from .color_engine import SolvedLayerStack, render_preview_png
+from .spoolman import normalize_hex_color
+
+CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+
+CONTENT_TYPES_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+</Types>
+"""
+
+RELS_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+  <Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2006/relationships/metadata/thumbnail"/>
+</Relationships>
+"""
+
+
+def _extract_box_mesh(
+    x0: float,
+    y0: float,
+    z0: float,
+    x1: float,
+    y1: float,
+    z1: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Minimal 8-vertex, 12-triangle outward-wound box mesh for a solid axis-aligned slab."""
+    verts = np.array(
+        [
+            [x0, y0, z0],  # 0
+            [x1, y0, z0],  # 1
+            [x1, y1, z0],  # 2
+            [x0, y1, z0],  # 3
+            [x0, y0, z1],  # 4
+            [x1, y0, z1],  # 5
+            [x1, y1, z1],  # 6
+            [x0, y1, z1],  # 7
+        ],
+        dtype=np.float64,
+    )
+    tris = np.array(
+        [
+            # +Z top
+            [4, 5, 6], [4, 6, 7],
+            # -Z bottom
+            [0, 2, 1], [0, 3, 2],
+            # +Y north
+            [3, 7, 6], [3, 6, 2],
+            # -Y south
+            [0, 1, 5], [0, 5, 4],
+            # +X east
+            [1, 2, 6], [1, 6, 5],
+            # -X west
+            [0, 4, 7], [0, 7, 3],
+        ],
+        dtype=np.int32,
+    )
+    return verts, tris
+
+
+def _extract_solid_mesh(
+    occ: np.ndarray,
+    dx: float,
+    dy: float,
+    dz: float,
+    total_h_mm: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Extract a strictly closed, watertight, outward-wound triangle mesh for boolean occupancy grid
+    `occ` of shape (nz, ny, nx).
+
+    Uses a minimal 12-triangle box fast-path whenever the occupied region fills its bounding box
+    (collapses uniform base plates and solid layers by >99%). Otherwise emits exact shared-vertex
+    boundary quads across all 6 axis-aligned face directions with zero T-junctions.
+    """
+    zs, ys, xs = np.nonzero(occ)
+    if len(zs) == 0:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int32)
+
+    z_min, z_max = int(zs.min()), int(zs.max())
+    y_min, y_max = int(ys.min()), int(ys.max())
+    x_min, x_max = int(xs.min()), int(xs.max())
+    bbox_vol = (z_max - z_min + 1) * (y_max - y_min + 1) * (x_max - x_min + 1)
+
+    def rx(ix: int) -> float:
+        return round(ix * dx, 5)
+
+    def ry(iy: int) -> float:
+        return round(total_h_mm - iy * dy, 5)
+
+    def rz(iz: int) -> float:
+        return round(iz * dz, 5)
+
+    # Fast-path: solid axis-aligned box -> literally 8 vertices, 12 triangles
+    if len(zs) == bbox_vol:
+        return _extract_box_mesh(
+            rx(x_min),
+            ry(y_max + 1),
+            rz(z_min),
+            rx(x_max + 1),
+            ry(y_min),
+            rz(z_max + 1),
+        )
+
+    # Crop to occupied bounding box for speed
+    sub = occ[z_min : z_max + 1, y_min : y_max + 1, x_min : x_max + 1]
+    nz, ny, nx = sub.shape
+    padded = np.pad(sub, pad_width=1, mode="constant", constant_values=False)
+    core = padded[1 : nz + 1, 1 : ny + 1, 1 : nx + 1]
+
+    vertex_map: dict[tuple[int, int, int], int] = {}
+    vertices: list[tuple[float, float, float]] = []
+    triangles: list[tuple[int, int, int]] = []
+
+    def get_vid(iz: int, iy: int, ix: int) -> int:
+        key = (iz, iy, ix)
+        vid = vertex_map.get(key)
+        if vid is None:
+            vid = len(vertices)
+            vertex_map[key] = vid
+            vertices.append((rx(ix + x_min), ry(iy + y_min), rz(iz + z_min)))
+        return vid
+
+    def add_quad(
+        p0: tuple[int, int, int],
+        p1: tuple[int, int, int],
+        p2: tuple[int, int, int],
+        p3: tuple[int, int, int],
+    ) -> None:
+        v0 = get_vid(*p0)
+        v1 = get_vid(*p1)
+        v2 = get_vid(*p2)
+        v3 = get_vid(*p3)
+        triangles.append((v0, v1, v2))
+        triangles.append((v0, v2, v3))
+
+    # Each voxel (iz, iy, ix) covers:
+    #   world x: [rx(ix), rx(ix+1)]
+    #   world y: [ry(iy+1), ry(iy)]   (ry decreases as iy increases!)
+    #   world z: [rz(iz), rz(iz+1)]
+    # Every quad below is listed CCW when viewed from outside the solid.
+
+    # +Z top face (outward normal = (0, 0, +1))
+    mask = core & ~padded[2 : nz + 2, 1 : ny + 1, 1 : nx + 1]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i + 1, iy_i + 1, ix_i),
+            (iz_i + 1, iy_i + 1, ix_i + 1),
+            (iz_i + 1, iy_i, ix_i + 1),
+            (iz_i + 1, iy_i, ix_i),
+        )
+
+    # -Z bottom face (outward normal = (0, 0, -1))
+    mask = core & ~padded[0:nz, 1 : ny + 1, 1 : nx + 1]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i, iy_i + 1, ix_i),
+            (iz_i, iy_i, ix_i),
+            (iz_i, iy_i, ix_i + 1),
+            (iz_i, iy_i + 1, ix_i + 1),
+        )
+
+    # +Y north face at iy (world y = ry(iy), outward normal = (0, +1, 0))
+    mask = core & ~padded[1 : nz + 1, 0:ny, 1 : nx + 1]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i, iy_i, ix_i),
+            (iz_i + 1, iy_i, ix_i),
+            (iz_i + 1, iy_i, ix_i + 1),
+            (iz_i, iy_i, ix_i + 1),
+        )
+
+    # -Y south face at iy+1 (world y = ry(iy+1), outward normal = (0, -1, 0))
+    mask = core & ~padded[1 : nz + 1, 2 : ny + 2, 1 : nx + 1]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i, iy_i + 1, ix_i),
+            (iz_i, iy_i + 1, ix_i + 1),
+            (iz_i + 1, iy_i + 1, ix_i + 1),
+            (iz_i + 1, iy_i + 1, ix_i),
+        )
+
+    # +X east face at ix+1 (world x = rx(ix+1), outward normal = (+1, 0, 0))
+    mask = core & ~padded[1 : nz + 1, 1 : ny + 1, 2 : nx + 2]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i, iy_i + 1, ix_i + 1),
+            (iz_i, iy_i, ix_i + 1),
+            (iz_i + 1, iy_i, ix_i + 1),
+            (iz_i + 1, iy_i + 1, ix_i + 1),
+        )
+
+    # -X west face at ix (world x = rx(ix), outward normal = (-1, 0, 0))
+    mask = core & ~padded[1 : nz + 1, 1 : ny + 1, 0:nx]
+    for iz, iy, ix in zip(*np.nonzero(mask)):
+        iz_i, iy_i, ix_i = int(iz), int(iy), int(ix)
+        add_quad(
+            (iz_i, iy_i + 1, ix_i),
+            (iz_i + 1, iy_i + 1, ix_i),
+            (iz_i + 1, iy_i, ix_i),
+            (iz_i, iy_i, ix_i),
+        )
+
+    return np.asarray(vertices, dtype=np.float64), np.asarray(triangles, dtype=np.int32)
+
+
+def verify_mesh_manifold(vertices: np.ndarray, triangles: np.ndarray) -> tuple[bool, str]:
+    """Verify a mesh is closed, watertight (every directed half-edge balances its twin), and positive volume."""
+    if len(vertices) == 0 or len(triangles) == 0:
+        return False, "Empty mesh"
+
+    edge_counts: Counter[tuple[int, int]] = Counter()
+    for a, b, c in triangles.tolist():
+        edge_counts[(a, b)] += 1
+        edge_counts[(b, c)] += 1
+        edge_counts[(c, a)] += 1
+
+    for (u, v), count in edge_counts.items():
+        if edge_counts.get((v, u), 0) != count:
+            return False, f"Open or misoriented edge ({u}->{v}) count={count} vs twin={edge_counts.get((v, u), 0)}"
+
+    v0 = vertices[triangles[:, 0]]
+    v1 = vertices[triangles[:, 1]]
+    v2 = vertices[triangles[:, 2]]
+    signed_vol = float(np.sum(np.einsum("ij,ij->i", v0, np.cross(v1, v2))) / 6.0)
+    if signed_vol <= 0.0:
+        return False, f"Mesh has non-positive signed volume ({signed_vol:.4f})"
+    return True, f"Manifold closed mesh (volume={signed_vol:.3f} mm^3)"
+
+
+def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tuple[str, str]]]:
+    """
+    Build integer filament ID grid of shape (nz, ny, nx) where -1 means empty air.
+    Merges base filament into its matching active color channel when `stack.base_merged_with` is set.
+    """
+    nz = stack.total_layers
+    ny = stack.grid_h
+    nx = stack.grid_w
+    grid = np.full((nz, ny, nx), -1, dtype=np.int16)
+
+    materials: list[tuple[str, str]] = []
+    name_to_id: dict[str, int] = {}
+
+    def register(name: str, color_hex: str) -> int:
+        if name not in name_to_id:
+            name_to_id[name] = len(materials)
+            materials.append((name, normalize_hex_color(color_hex)))
+        return name_to_id[name]
+
+    if stack.base_layers > 0:
+        if stack.base_merged_with is not None:
+            match_ch = next(ch for ch in stack.color_channels if ch.name == stack.base_merged_with)
+            base_mat_id = register(match_ch.name, match_ch.color_hex)
+        else:
+            base_mat_id = register(stack.base_filament.name, stack.base_filament.color_hex)
+        grid[0 : stack.base_layers, :, :] = base_mat_id
+
+    current_z = np.full((ny, nx), stack.base_layers, dtype=np.int16)
+    for ch_idx, ch in enumerate(stack.color_channels):
+        counts = stack.layer_counts[:, :, ch_idx]
+        if not counts.any():
+            continue
+        mat_id = register(ch.name, ch.color_hex)
+        max_c = int(counts.max())
+        for step in range(max_c):
+            active = counts > step
+            if not active.any():
+                continue
+            ys, xs = np.nonzero(active)
+            zs = current_z[ys, xs] + step
+            valid = zs < nz
+            grid[zs[valid], ys[valid], xs[valid]] = mat_id
+        current_z = current_z + counts
+
+    return grid, materials
+
+
+def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> bytes:
+    """
+    Export SolvedLayerStack as a pure 3MF Core Specification 1.2.3 OPC ZIP archive.
+    Uses only standard `<basematerials>` and watertight multi-component `<object>` meshes.
+    """
+    grid, materials = _build_filament_grid(stack)
+
+    ET.register_namespace("", CORE_NS)
+    model = ET.Element(f"{{{CORE_NS}}}model", {"unit": "millimeter", "xml:lang": "en-US"})
+
+    meta_title = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Title"})
+    meta_title.text = title
+    meta_app = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Application"})
+    meta_app.text = "CMYK-Gen"
+
+    resources = ET.SubElement(model, f"{{{CORE_NS}}}resources")
+    basemats = ET.SubElement(resources, f"{{{CORE_NS}}}basematerials", {"id": "1"})
+
+    component_ids: list[int] = []
+    next_obj_id = 2
+    dx = stack.voxel_xy_mm
+    dy = stack.voxel_xy_mm
+    dz = stack.layer_height_mm
+    total_h_mm = stack.grid_h * dy
+
+    active_pindex = 0
+    for mat_id, (mat_name, mat_hex) in enumerate(materials):
+        occ = grid == mat_id
+        if not occ.any():
+            continue
+        vertices, triangles = _extract_solid_mesh(occ, dx=dx, dy=dy, dz=dz, total_h_mm=total_h_mm)
+        if len(triangles) == 0:
+            continue
+
+        ET.SubElement(
+            basemats,
+            f"{{{CORE_NS}}}base",
+            {"name": mat_name, "displaycolor": mat_hex},
+        )
+
+        obj = ET.SubElement(
+            resources,
+            f"{{{CORE_NS}}}object",
+            {
+                "id": str(next_obj_id),
+                "name": mat_name,
+                "type": "model",
+                "pid": "1",
+                "pindex": str(active_pindex),
+            },
+        )
+        mesh = ET.SubElement(obj, f"{{{CORE_NS}}}mesh")
+        verts_el = ET.SubElement(mesh, f"{{{CORE_NS}}}vertices")
+        for vx, vy, vz in vertices.tolist():
+            ET.SubElement(
+                verts_el,
+                f"{{{CORE_NS}}}vertex",
+                {"x": f"{vx:.5f}", "y": f"{vy:.5f}", "z": f"{vz:.5f}"},
+            )
+        tris_el = ET.SubElement(mesh, f"{{{CORE_NS}}}triangles")
+        for v1, v2, v3 in triangles.tolist():
+            ET.SubElement(
+                tris_el,
+                f"{{{CORE_NS}}}triangle",
+                {"v1": str(v1), "v2": str(v2), "v3": str(v3)},
+            )
+
+        component_ids.append(next_obj_id)
+        next_obj_id += 1
+        active_pindex += 1
+
+    root_obj_id = next_obj_id
+    root_obj = ET.SubElement(
+        resources,
+        f"{{{CORE_NS}}}object",
+        {"id": str(root_obj_id), "name": title, "type": "model"},
+    )
+    comps = ET.SubElement(root_obj, f"{{{CORE_NS}}}components")
+    for cid in component_ids:
+        ET.SubElement(comps, f"{{{CORE_NS}}}component", {"objectid": str(cid)})
+
+    build = ET.SubElement(model, f"{{{CORE_NS}}}build")
+    ET.SubElement(build, f"{{{CORE_NS}}}item", {"objectid": str(root_obj_id)})
+
+    model_xml = ET.tostring(model, encoding="utf-8", xml_declaration=True)
+    thumbnail_png = render_preview_png(stack, max_width=256)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", CONTENT_TYPES_XML)
+        zf.writestr("_rels/.rels", RELS_XML)
+        zf.writestr("3D/3dmodel.model", model_xml)
+        zf.writestr("Metadata/thumbnail.png", thumbnail_png)
+    return buf.getvalue()
