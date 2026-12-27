@@ -48,12 +48,12 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
     pxPerMm: number;
   } | null>(null);
 
-  // Compute display frame size scaled proportionally to fit comfortably inside the stage
-  const maxStageW = 540;
-  const maxStageH = 400;
-  const pxPerMm = Math.min(maxStageW / Math.max(widthMm, 60), maxStageH / Math.max(heightMm, 60), 3.2);
-  const frameW = Math.max(120, Math.min(maxStageW, widthMm * pxPerMm));
-  const frameH = Math.max(90, Math.min(maxStageH, heightMm * pxPerMm));
+  // Compute display frame size scaled proportionally to use the larger preview stage cleanly
+  const maxStageW = 920;
+  const maxStageH = 620;
+  const pxPerMm = Math.min(maxStageW / Math.max(widthMm, 60), maxStageH / Math.max(heightMm, 60), 5.0);
+  const frameW = Math.max(160, Math.min(maxStageW, widthMm * pxPerMm));
+  const frameH = Math.max(120, Math.min(maxStageH, heightMm * pxPerMm));
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -132,7 +132,7 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
         }}
         onDragLeave={() => setIsDraggingFile(false)}
         onDrop={onDrop}
-        className={`checker-bg relative min-h-[420px] rounded-lg border flex items-center justify-center p-10 overflow-hidden select-none transition ${
+        className={`checker-bg relative min-h-[62vh] rounded-lg border flex items-center justify-center p-10 overflow-hidden select-none transition ${
           isDraggingFile ? "border-emerald-400" : "border-slate-800"
         }`}
       >

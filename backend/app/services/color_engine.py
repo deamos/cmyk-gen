@@ -147,16 +147,19 @@ def solve_cmyk_layers(
     white_ch = params.filaments.get("white")
     black_ch = params.filaments.get("black")
 
-    # Separate sRGB into subtractive CMY (+ optional K shadow channel for deeper ambient blacks)
+    # Separate sRGB into subtractive CMY (+ optional K shadow channel using gentle under-color removal)
+    # Using sRGB-space separation preserves chromatic hue on midtones (e.g. olive/green frogs) instead
+    # of crushing them to black before ink attenuation runs.
     r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
     if black_ch is not None:
         k_raw = 1.0 - np.maximum(np.maximum(r, g), b)
-        denom = np.maximum(1.0 - k_raw, 1e-4)
-        c_raw = np.clip((1.0 - r - k_raw) / denom, 0.0, 1.0)
-        m_raw = np.clip((1.0 - g - k_raw) / denom, 0.0, 1.0)
-        y_raw = np.clip((1.0 - b - k_raw) / denom, 0.0, 1.0)
-        # Keep most midtones chromatic; apply K cleanly for dark shadows
-        k_raw = np.clip(k_raw ** 1.15, 0.0, 1.0)
+        # Apply gentle GCR/UCR curve so midtones stay vivid and only deep shadows use heavy Black
+        k_soft = np.clip((k_raw - 0.18) / 0.82, 0.0, 1.0) ** 1.65
+        denom = np.maximum(1.0 - k_soft * 0.88, 0.12)
+        c_raw = np.clip((1.0 - r - k_soft * 0.88) / denom, 0.0, 1.0)
+        m_raw = np.clip((1.0 - g - k_soft * 0.88) / denom, 0.0, 1.0)
+        y_raw = np.clip((1.0 - b - k_soft * 0.88) / denom, 0.0, 1.0)
+        k_raw = k_soft
     else:
         c_raw = np.clip(1.0 - r, 0.0, 1.0)
         m_raw = np.clip(1.0 - g, 0.0, 1.0)
@@ -207,26 +210,38 @@ def solve_cmyk_layers(
 
     layer_counts = np.stack(ink_layers, axis=-1).astype(np.int16)
 
-    # Ambient-lit two-pass Beer-Lambert / Kubelka-Munk optical simulation
-    base_rgb_lin = _srgb_to_linear(_hex_to_rgb01(params.base_filament.color_hex))
-    sim_lin = np.broadcast_to(base_rgb_lin, (grid_h, grid_w, 3)).copy()
+    # Ambient-lit subtractive optical simulation calibrated for realistic 0.08 mm FDM prints:
+    # 1) White backing underneath the inks reflects ambient light even when printed over a dark base.
+    # 2) CMY inks blend proportionally to their quantized coverage against their actual filament hex.
+    # 3) Black ink attenuates shadows smoothly instead of collapsing midtones to pitch black.
+    base_rgb_srgb = _hex_to_rgb01(params.base_filament.color_hex)
+    sim_srgb = np.broadcast_to(base_rgb_srgb, (grid_h, grid_w, 3)).copy()
     lh = params.layer_height_mm
 
     for idx, ch in enumerate(color_channels):
-        pigment_lin = _srgb_to_linear(_hex_to_rgb01(ch.color_hex))
+        pigment_srgb = _hex_to_rgb01(ch.color_hex)
         td = max(0.2, float(ch.transmission_distance))
         thickness = layer_counts[:, :, idx].astype(np.float32) * lh
         if ch.role == "white":
-            # White backing underneath inks lifts dark bases toward a bright reflective substrate
-            alpha = (1.0 - np.exp(-2.3026 * thickness / td))[:, :, None]
-            sim_lin = sim_lin * (1.0 - alpha) + pigment_lin * alpha
+            # Opaque white backing lifts dark bases rapidly (e.g. ~88%+ opaque by ~0.8 mm)
+            eff_td = max(0.35, min(td * 0.25, 0.85))
+            alpha = np.clip(1.0 - np.exp(-2.6 * thickness / eff_td), 0.0, 1.0)[:, :, None]
+            sim_srgb = sim_srgb * (1.0 - alpha) + pigment_srgb * alpha
+        elif ch.role == "black":
+            # Coverage normalized against black's layer cap (preserves subtle gradients in midtones)
+            max_k_layers = max(per_ch_cap, min(color_layers, int(math.ceil(td / max(0.04, lh)))))
+            k_frac = np.clip(layer_counts[:, :, idx].astype(np.float32) / float(max(1, max_k_layers)), 0.0, 1.0)
+            alpha = (k_frac ** 1.15)[:, :, None] * 0.92
+            sim_srgb = sim_srgb * (1.0 - alpha) + (sim_srgb * pigment_srgb) * alpha
         else:
-            # Two-pass Beer-Lambert calibrated by standard Transmission Distance (1% at d = TD)
-            trans = np.exp(-4.6052 * thickness / td)[:, :, None]
-            attenuation = trans + (1.0 - trans) * pigment_lin
-            sim_lin = sim_lin * attenuation
+            # Subtractive CMY mixing calibrated to per-channel quantized coverage & filament pigment
+            c_frac = np.clip(layer_counts[:, :, idx].astype(np.float32) / float(max(1, per_ch_cap)), 0.0, 1.0)[:, :, None]
+            td_gain = float(np.clip(2.8 / math.sqrt(td), 0.72, 1.0))
+            strength = np.clip(c_frac * td_gain, 0.0, 1.0)
+            attenuation = (1.0 - strength) + strength * pigment_srgb
+            sim_srgb = sim_srgb * attenuation
 
-    simulated_rgb = np.clip(np.rint(_linear_to_srgb(sim_lin) * 255.0), 0, 255).astype(np.uint8)
+    simulated_rgb = np.clip(np.rint(sim_srgb * 255.0), 0, 255).astype(np.uint8)
 
     # Check if base filament merges with an active color channel (avoids duplicate AMS/extruder slot)
     base_merged_with: Optional[str] = None

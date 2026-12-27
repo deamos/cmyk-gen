@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { ChevronDown, Search } from "lucide-react";
 import type { FilamentChannel, SpoolmanSpool } from "../types/cmyk";
 import { snapToLayerHeight } from "../utils/sizing";
 
@@ -29,9 +30,35 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeBaseFilament,
   onChangeDither,
 }) => {
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    if (dropdownOpen) document.addEventListener("mousedown", onOutside);
+    return () => document.removeEventListener("mousedown", onOutside);
+  }, [dropdownOpen]);
+
   const { snappedMm, layers } = snapToLayerHeight(baseThicknessMm, layerHeightMm);
   const matchingActive = Object.values(activeFilaments).find(
     (ch) => ch.color_hex.toUpperCase() === baseFilament.color_hex.toUpperCase()
+  );
+
+  const q = search.trim().toLowerCase();
+  const activeList = Object.values(activeFilaments).filter(
+    (ch) => !q || ch.name.toLowerCase().includes(q) || ch.color_hex.toLowerCase().includes(q)
+  );
+  const spoolList = spoolmanSpools.filter(
+    (sp) =>
+      !q ||
+      sp.display_name.toLowerCase().includes(q) ||
+      sp.color_hex.toLowerCase().includes(q) ||
+      `#${sp.id}`.includes(q)
   );
 
   return (
@@ -97,52 +124,120 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
       <div className="space-y-1.5 pt-2.5 border-t border-slate-800">
         <label className="block text-xs text-slate-300">Base Filament Color (adds thickness)</label>
         <div className="flex items-center gap-2">
-          <select
-            value={
-              baseFilament.spool_id
-                ? `spool:${baseFilament.spool_id}`
-                : matchingActive
-                ? `role:${matchingActive.role}`
-                : "custom"
-            }
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val.startsWith("role:")) {
-                const role = val.slice(5);
-                const ch = activeFilaments[role];
-                if (ch) onChangeBaseFilament({ ...ch });
-              } else if (val.startsWith("spool:")) {
-                const sid = Number(val.slice(6));
-                const sp = spoolmanSpools.find((s) => s.id === sid);
-                if (sp) {
-                  onChangeBaseFilament({
-                    role: "base",
-                    name: sp.display_name,
-                    vendor: sp.vendor,
-                    material: sp.material,
-                    color_hex: sp.color_hex,
-                    transmission_distance: sp.transmission_distance,
-                    density: sp.density,
-                    spool_id: sp.id,
-                    remaining_weight: sp.remaining_weight,
-                  });
-                }
-              }
-            }}
-            className="flex-1 text-xs rounded-lg border border-slate-700 bg-slate-950 text-slate-100 px-2 py-1.5 min-w-0"
-          >
-            {Object.values(activeFilaments).map((ch) => (
-              <option key={ch.role} value={`role:${ch.role}`}>
-                {ch.name} ({ch.color_hex})
-              </option>
-            ))}
-            {spoolmanSpools.map((sp) => (
-              <option key={sp.id} value={`spool:${sp.id}`}>
-                Spool #{sp.id} {sp.display_name} ({sp.color_hex})
-              </option>
-            ))}
-            <option value="custom">Custom Hex ({baseFilament.color_hex})</option>
-          </select>
+          {/* Custom swatch dropdown */}
+          <div ref={dropdownRef} className="relative flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => setDropdownOpen((o) => !o)}
+              className="w-full flex items-center justify-between gap-2 text-xs rounded-lg border border-slate-700 bg-slate-950 text-slate-100 px-2.5 py-1.5 hover:border-slate-500 transition"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-4 h-4 rounded-full border border-slate-500 shrink-0"
+                  style={{ backgroundColor: baseFilament.color_hex }}
+                />
+                <span className="truncate">
+                  {baseFilament.spool_id ? `#${baseFilament.spool_id} ` : ""}
+                  {baseFilament.name}
+                </span>
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+
+            {dropdownOpen && (
+              <div className="absolute left-0 right-0 bottom-full mb-1 z-40 rounded-lg border border-slate-700 bg-slate-900 shadow-2xl overflow-hidden">
+                <div className="p-2 border-b border-slate-800 flex items-center gap-1.5 bg-slate-950">
+                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter spools or colors…"
+                    className="w-full bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none"
+                    autoFocus
+                  />
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/60">
+                  {activeList.length > 0 && (
+                    <div className="p-1">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        Active CMYK Set
+                      </div>
+                      {activeList.map((ch) => (
+                        <button
+                          key={`active-${ch.role}`}
+                          type="button"
+                          onClick={() => {
+                            onChangeBaseFilament({ ...ch });
+                            setDropdownOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left hover:bg-slate-800 transition"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-4 h-4 rounded-full border border-slate-500 shrink-0"
+                              style={{ backgroundColor: ch.color_hex }}
+                            />
+                            <span className="truncate text-slate-100">{ch.name}</span>
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {ch.color_hex}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {spoolList.length > 0 && (
+                    <div className="p-1">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        Spoolman Inventory
+                      </div>
+                      {spoolList.map((sp) => (
+                        <button
+                          key={`spool-${sp.id}`}
+                          type="button"
+                          onClick={() => {
+                            onChangeBaseFilament({
+                              role: "base",
+                              name: sp.display_name,
+                              vendor: sp.vendor,
+                              material: sp.material,
+                              color_hex: sp.color_hex,
+                              transmission_distance: sp.transmission_distance,
+                              density: sp.density,
+                              spool_id: sp.id,
+                              remaining_weight: sp.remaining_weight,
+                            });
+                            setDropdownOpen(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left hover:bg-slate-800 transition"
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-4 h-4 rounded-full border border-slate-500 shrink-0"
+                              style={{ backgroundColor: sp.color_hex }}
+                            />
+                            <span className="truncate text-slate-100">
+                              #{sp.id} {sp.display_name}
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {sp.remaining_weight}g
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeList.length === 0 && spoolList.length === 0 && (
+                    <div className="p-3 text-center text-xs text-slate-500">No matching filaments</div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <input
             type="color"
             value={baseFilament.color_hex}
@@ -159,6 +254,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
               })
             }
             className="w-8 h-8 rounded-md border border-slate-700 bg-transparent cursor-pointer shrink-0"
+            title="Pick custom base hex color"
           />
         </div>
         <p className="text-[11px] text-slate-400">

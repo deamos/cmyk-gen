@@ -213,8 +213,8 @@ export function App() {
         </div>
       )}
 
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 sm:p-4 max-w-[1600px] w-full mx-auto items-start">
-        <aside className="lg:col-span-4 xl:col-span-3 space-y-3 min-w-0">
+      <div className="flex-1 flex flex-col lg:flex-row gap-4 p-3 sm:p-4 w-full items-start">
+        <aside className="w-full lg:w-[340px] shrink-0 space-y-3 min-w-0">
           <FilamentPanel
             source={source}
             onSourceChange={setSource}
@@ -284,7 +284,7 @@ export function App() {
           />
         </aside>
 
-        <main className="lg:col-span-8 xl:col-span-9 space-y-3 min-w-0">
+        <main className="flex-1 w-full space-y-3 min-w-0">
           <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-1 text-xs">
             <button
               onClick={() => setView("2d")}
@@ -321,7 +321,10 @@ export function App() {
                 }}
               />
             ) : (
-              <PreviewCanvas3D preview3d={preview?.preview_3d ?? null} />
+              <PreviewCanvas3D
+                preview3d={preview?.preview_3d ?? null}
+                previewDataUrl={preview?.preview_data_url ?? null}
+              />
             )}
           </section>
 
