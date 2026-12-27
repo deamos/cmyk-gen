@@ -79,13 +79,21 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       const baseGeo = new THREE.BoxGeometry(preview3d.width_mm, baseH, preview3d.height_mm);
       const baseMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(preview3d.base_color_hex),
-        roughness: 0.7,
+        roughness: 0.72,
         metalness: 0.05,
       });
       const baseMesh = new THREE.Mesh(baseGeo, baseMat);
       baseMesh.position.y = baseH / 2;
       scene.add(baseMesh);
-      disposables.push(baseGeo, baseMat);
+
+      // Crisp outline on base slab so thickness reads clearly even on white/black filaments
+      const baseEdges = new THREE.EdgesGeometry(baseGeo);
+      const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.75 });
+      const baseWire = new THREE.LineSegments(baseEdges, baseEdgeMat);
+      baseWire.position.y = baseH / 2;
+      scene.add(baseWire);
+
+      disposables.push(baseGeo, baseMat, baseEdges, baseEdgeMat);
     }
 
     // 2. Solid CMYK color stack seated flush on top of the base slab (zero hovering gap!)
@@ -94,7 +102,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     if (colorH > 0.01) {
       const colorGeo = new THREE.BoxGeometry(preview3d.width_mm, colorH, preview3d.height_mm);
       const sideMat = new THREE.MeshStandardMaterial({
-        color: 0xe2e8f0,
+        color: 0xcbd5e1,
         roughness: 0.65,
         metalness: 0.0,
       });
@@ -126,9 +134,29 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       ]);
       colorMesh.position.y = baseH + colorH / 2;
       scene.add(colorMesh);
+
+      // Visible seam line separating Base Slab from CMYK Color Stack
+      if (baseH > 0) {
+        const hw = preview3d.width_mm / 2 + 0.12;
+        const hh = preview3d.height_mm / 2 + 0.12;
+        const seamPts = [
+          new THREE.Vector3(-hw, baseH, -hh),
+          new THREE.Vector3(hw, baseH, -hh),
+          new THREE.Vector3(hw, baseH, -hh),
+          new THREE.Vector3(hw, baseH, hh),
+          new THREE.Vector3(hw, baseH, hh),
+          new THREE.Vector3(-hw, baseH, hh),
+          new THREE.Vector3(-hw, baseH, hh),
+          new THREE.Vector3(-hw, baseH, -hh),
+        ];
+        const seamGeo = new THREE.BufferGeometry().setFromPoints(seamPts);
+        const seamMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
+        const seamLine = new THREE.LineSegments(seamGeo, seamMat);
+        scene.add(seamLine);
+        disposables.push(seamGeo, seamMat);
+      }
+
       disposables.push(colorGeo, sideMat, topMat, bottomMat);
-    } else if (baseH > 0 && previewDataUrl && zSliceLayer <= preview3d.base_layers) {
-      // Viewing strictly inside the base layers — show solid base slab only
     }
 
     const resizeObserver = new ResizeObserver(() => {

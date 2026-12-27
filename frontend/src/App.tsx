@@ -276,8 +276,9 @@ export function App() {
               setTotalThicknessMm((prev) => clampTotalThickness(prev, baseThicknessMm, lh));
             }}
             onChangeBaseThickness={(bt) => {
+              const delta = bt - baseThicknessMm;
               setBaseThicknessMm(bt);
-              setTotalThicknessMm((prev) => clampTotalThickness(prev, bt, layerHeightMm));
+              setTotalThicknessMm((prev) => clampTotalThickness(prev + delta, bt, layerHeightMm));
             }}
             onChangeBaseFilament={setBaseFilament}
             onChangeDither={setDither}
