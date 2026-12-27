@@ -136,12 +136,12 @@ export const DimensionsPanel: React.FC<DimensionsPanelProps> = ({
           <input
             type="number"
             step="0.05"
-            min="0.20"
+            min="0.10"
             max="2.00"
             value={pixelSizeMm}
             onChange={(e) => {
               const v = parseFloat(e.target.value);
-              if (Number.isFinite(v)) onChangePixelSize(Math.max(0.2, Math.min(2.0, v)));
+              if (Number.isFinite(v)) onChangePixelSize(Math.max(0.1, Math.min(2.0, v)));
             }}
             className="w-14 text-right rounded border border-slate-700 bg-slate-950 text-slate-200 px-1.5 py-0.5"
           />

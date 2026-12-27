@@ -63,7 +63,7 @@ export function App() {
   const [totalThicknessMm, setTotalThicknessMm] = useState(2.4);
   const [layerHeightMm, setLayerHeightMm] = useState(0.08);
   const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
-  const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
+  const [pixelSizeMm, setPixelSizeMm] = useState(0.25);
   const [dither, setDither] = useState(true);
   const [maxColors, setMaxColors] = useState(16);
   const [borderEnabled, setBorderEnabled] = useState(false);

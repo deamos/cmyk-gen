@@ -93,7 +93,7 @@ def _compute_grid_dimensions(
     pixel_size_mm: float,
     max_grid_cells: int,
 ) -> tuple[int, int, float]:
-    voxel_xy = max(0.20, float(pixel_size_mm))
+    voxel_xy = max(0.10, float(pixel_size_mm))
     grid_w = max(2, int(round(width_mm / voxel_xy)))
     grid_h = max(2, int(round(height_mm / voxel_xy)))
     if grid_w * grid_h > max_grid_cells:
@@ -441,7 +441,7 @@ def solve_cmyk_layers(
     )
 
 
-def render_preview_png(stack: SolvedLayerStack, max_width: int = 900) -> bytes:
+def render_preview_png(stack: SolvedLayerStack, max_width: int = 1200) -> bytes:
     img = Image.fromarray(stack.simulated_rgb, mode="RGB")
     if img.width > max_width:
         ratio = max_width / float(img.width)

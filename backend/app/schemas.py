@@ -68,7 +68,7 @@ class PrintParameters(BaseModel):
     total_thickness_mm: float = Field(default=2.40, ge=0.08, le=30.0)
     layer_height_mm: float = Field(default=0.08, ge=0.04, le=0.40)
     base_thickness_mm: float = Field(default=0.40, ge=0.0, le=10.0)
-    pixel_size_mm: float = Field(default=0.40, ge=0.20, le=2.00)
+    pixel_size_mm: float = Field(default=0.25, ge=0.10, le=2.00)
     dither: bool = True
     max_colors: int = Field(default=16, ge=4, le=64)
     border_enabled: bool = False

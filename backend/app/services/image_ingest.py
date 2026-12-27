@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageFilter, ImageOps, UnidentifiedImageError
 
 from ..config import settings
 from .spoolman import normalize_hex_color
@@ -72,13 +72,14 @@ def decode_and_validate_image(data: bytes, max_upload_mb: int | None = None) -> 
 
 
 def prepare_working_rgb(img: Image.Image, target_w: int, target_h: int, background_hex: str) -> np.ndarray:
-    """Resize image and composite any transparency over background_hex, returning uint8 (H, W, 3)."""
+    """Resize image, apply subtle sharpening to preserve crisp detail, and composite transparency."""
     rgba = img.convert("RGBA")
     if rgba.size != (target_w, target_h):
         rgba = rgba.resize((target_w, target_h), Image.Resampling.LANCZOS)
     bg_rgb = _hex_to_rgb_u8(background_hex)
     bg = Image.new("RGBA", (target_w, target_h), (*bg_rgb, 255))
     composited = Image.alpha_composite(bg, rgba).convert("RGB")
+    composited = composited.filter(ImageFilter.UnsharpMask(radius=1.0, percent=70, threshold=3))
     return np.asarray(composited, dtype=np.uint8)
 
 
