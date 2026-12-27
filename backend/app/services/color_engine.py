@@ -235,12 +235,16 @@ def solve_cmyk_layers(
     channel_roles = [ch.role for ch in color_channels]
     palette_srgb = np.stack([_hex_to_rgb01(ch.color_hex) for ch in color_channels], axis=0)
 
-    # Quantize to a clean, smooth mixed-color palette (default 16, configurable 4..64)
-    # Fast C-level Pillow MEDIANCUT — gorgeous both WITH and WITHOUT Floyd-Steinberg dithering!
-    dither_mode = Image.Dither.FLOYDSTEINBERG if params.dither else Image.Dither.NONE
+    # Quantize to a clean, smooth mixed-color palette (default 16, configurable 4..64).
+    # Pillow ignores dither=FLOYDSTEINBERG during MEDIANCUT creation unless applied in a second
+    # pass with `palette=pal_img`, so run both passes when dithering is enabled.
     src_pil = Image.fromarray(rgb_u8, mode="RGB")
     target_colors = max(4, min(64, int(params.max_colors)))
-    q_pil = src_pil.quantize(colors=target_colors, method=Image.Quantize.MEDIANCUT, dither=dither_mode)
+    pal_img = src_pil.quantize(colors=target_colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    if params.dither:
+        q_pil = src_pil.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+    else:
+        q_pil = pal_img
     q_idx_raw = np.asarray(q_pil, dtype=np.int16)
     raw_pal = q_pil.getpalette() or []
 
