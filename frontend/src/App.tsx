@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import {
   download3mf,
   fetchPreview,
@@ -419,6 +420,25 @@ export function App() {
           setSettingsOpen(false);
         }}
       />
+
+      {isExporting && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Exporting 3MF"
+        >
+          <div className="bg-slate-900 border border-slate-700 rounded-xl px-6 py-5 shadow-2xl flex flex-col items-center gap-3 text-center max-w-xs w-full">
+            <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
+            <div>
+              <p className="text-sm font-semibold text-slate-100">Exporting 3MF…</p>
+              <p className="text-xs text-slate-400 mt-1">
+                Building watertight meshes and CMYKW mix settings. Please wait.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
