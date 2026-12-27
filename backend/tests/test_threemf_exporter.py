@@ -214,6 +214,10 @@ def test_3mf_includes_full_bambu_mixed_filament_project_settings():
         assert len(cfg["filament_is_mixed"]) == n
         assert len(cfg["filament_settings_id"]) == n
         assert len(cfg["filament_multi_colour"]) == n
+        assert len(cfg["flush_volumes_matrix"]) == n * n
+        assert len(cfg["flush_volumes_vector"]) == 2 * n
+        assert len(cfg["filament_flow_ratio"]) == 2 * n
+        assert len(cfg["filament_self_index"]) == 2 * n
         assert "1" in cfg["filament_is_mixed"]
         mixed_idx = cfg["filament_is_mixed"].index("1")
         ratios = [float(x) for x in cfg["filament_mixed_sublayer_ratios"][mixed_idx].split(",")]

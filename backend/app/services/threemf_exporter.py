@@ -20,15 +20,50 @@ def _load_bambu_template() -> dict:
     return json.loads(_BAMBU_TEMPLATE_PATH.read_text(encoding="utf-8"))
 
 
+def _repeat_to(val: list, target_len: int) -> list:
+    if target_len <= len(val):
+        return val[:target_len]
+    pad_val = val[-1]
+    return [*val, *[pad_val for _ in range(target_len - len(val))]]
+
+
 def _resize_per_filament_arrays(cfg: dict, target_count: int) -> None:
-    """Resize all per-filament array keys (length 8 in the template) to `target_count`."""
-    for key, val in cfg.items():
-        if isinstance(val, list) and len(val) == _TEMPLATE_FILAMENT_COUNT:
-            if target_count <= len(val):
-                cfg[key] = val[:target_count]
-            else:
-                pad_val = val[-1]
-                cfg[key] = [*val, *[pad_val for _ in range(target_count - len(val))]]
+    """
+    Resize ALL per-filament array keys in Bambu Studio 02.09.02.65's template (`N = 8`):
+      - length 8  -> 1 * N
+      - length 16 -> 2 * N (2 extruder/nozzle variants per filament, plus flush_volumes_vector)
+      - length 32 -> 4 * N (AMS drying profiles)
+      - length 64 -> 8 * N (AMS drying curves)
+      - flush_volumes_matrix -> N * N (diagonal 0, off-diagonal 180)
+      - filament_self_index -> ['1','1','2','2',...,str(N),str(N)]
+    """
+    n = _TEMPLATE_FILAMENT_COUNT
+    for key, val in list(cfg.items()):
+        if not isinstance(val, list):
+            continue
+        if key == "flush_volumes_matrix":
+            cfg[key] = [
+                "0" if r == c else "180"
+                for r in range(target_count)
+                for c in range(target_count)
+            ]
+        elif key == "filament_self_index":
+            cfg[key] = [str(i) for i in range(1, target_count + 1) for _ in range(2)]
+        elif len(val) == n:
+            cfg[key] = _repeat_to(val, target_count)
+        elif len(val) == 2 * n:
+            # Keep pairs aligned (e.g. Standard/HighFlow repeating last pair)
+            pair = val[-2:]
+            reps = max(0, target_count - n)
+            cfg[key] = (val[: 2 * target_count] if target_count <= n else [*val, *(pair * reps)])
+        elif len(val) == 4 * n:
+            quad = val[-4:]
+            reps = max(0, target_count - n)
+            cfg[key] = (val[: 4 * target_count] if target_count <= n else [*val, *(quad * reps)])
+        elif len(val) == 8 * n:
+            oct_slice = val[-8:]
+            reps = max(0, target_count - n)
+            cfg[key] = (val[: 8 * target_count] if target_count <= n else [*val, *(oct_slice * reps)])
 
 
 def _build_bambu_metadata(
