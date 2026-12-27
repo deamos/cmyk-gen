@@ -295,12 +295,105 @@ def _extract_solid_mesh(
     sub = occ[z_min : z_max + 1, y_min : y_max + 1, x_min : x_max + 1]
     nz, ny, nx = sub.shape
 
-    # Fast-path 2: vertically uniform 2D extrusion (matches all mixed-color slabs!)
+    # Fast-path 2: vertically uniform 2D extrusion with 2D rectangle merging on top/bottom
+    # and 1D run-length merging on all 4 side walls (strictly watertight & zero T-junctions!).
     if nz > 1 and np.all(sub == sub[0:1, :, :]):
         mask2d = sub[0]
         pad2 = np.pad(mask2d, pad_width=1, mode="constant", constant_values=False)
         z0 = rz(z_min)
         z1 = rz(z_max + 1)
+
+        # 1. Greedy 2D rectangle merge on mask2d (every True cell covered exactly once)
+        visited = np.zeros((ny, nx), dtype=bool)
+        rects: list[tuple[int, int, int, int]] = []  # (r0, c0, rh, rw)
+        true_rows, true_cols = np.nonzero(mask2d)
+        for r, c in zip(true_rows.tolist(), true_cols.tolist()):
+            if visited[r, c]:
+                continue
+            rw = 1
+            while c + rw < nx and mask2d[r, c + rw] and not visited[r, c + rw]:
+                rw += 1
+            rh = 1
+            while r + rh < ny:
+                if mask2d[r + rh, c : c + rw].all() and not visited[r + rh, c : c + rw].any():
+                    rh += 1
+                else:
+                    break
+            visited[r : r + rh, c : c + rw] = True
+            rects.append((r, c, rh, rw))
+
+        # 2. Collect all horizontal & vertical corner coordinates across ALL rectangles AND
+        #    exposed side walls so every split edge matches its neighbor with zero T-junctions.
+        h_cuts: dict[int, set[int]] = {}  # row_y -> set of col_x cuts
+        v_cuts: dict[int, set[int]] = {}  # col_x -> set of row_y cuts
+
+        def add_h(ry_i: int, cx_i: int) -> None:
+            s = h_cuts.get(ry_i)
+            if s is None:
+                h_cuts[ry_i] = {cx_i}
+            else:
+                s.add(cx_i)
+
+        def add_v(cx_i: int, ry_i: int) -> None:
+            s = v_cuts.get(cx_i)
+            if s is None:
+                v_cuts[cx_i] = {ry_i}
+            else:
+                s.add(ry_i)
+
+        for r0, c0, rh, rw in rects:
+            r1 = r0 + rh
+            c1 = c0 + rw
+            add_h(r0, c0); add_h(r0, c1)
+            add_h(r1, c0); add_h(r1, c1)
+            add_v(c0, r0); add_v(c0, r1)
+            add_v(c1, r0); add_v(c1, r1)
+
+        # Also extract 1D run-length merged side walls (N, S, E, W)
+        north_mask = mask2d & ~pad2[0:ny, 1 : nx + 1]
+        south_mask = mask2d & ~pad2[2 : ny + 2, 1 : nx + 1]
+        east_mask = mask2d & ~pad2[1 : ny + 1, 2 : nx + 2]
+        west_mask = mask2d & ~pad2[1 : ny + 1, 0:nx]
+
+        def row_runs(m: np.ndarray) -> list[tuple[int, int, int]]:
+            runs: list[tuple[int, int, int]] = []
+            for r_idx in np.nonzero(m.any(axis=1))[0].tolist():
+                row = m[r_idx]
+                diff = np.diff(np.concatenate(([0], row.astype(np.int8), [0])))
+                starts = np.nonzero(diff == 1)[0].tolist()
+                ends = np.nonzero(diff == -1)[0].tolist()
+                for c_start, c_end in zip(starts, ends):
+                    runs.append((r_idx, c_start, c_end))
+            return runs
+
+        def col_runs(m: np.ndarray) -> list[tuple[int, int, int]]:
+            runs: list[tuple[int, int, int]] = []
+            for c_idx in np.nonzero(m.any(axis=0))[0].tolist():
+                col = m[:, c_idx]
+                diff = np.diff(np.concatenate(([0], col.astype(np.int8), [0])))
+                starts = np.nonzero(diff == 1)[0].tolist()
+                ends = np.nonzero(diff == -1)[0].tolist()
+                for r_start, r_end in zip(starts, ends):
+                    runs.append((c_idx, r_start, r_end))
+            return runs
+
+        n_runs = row_runs(north_mask)
+        s_runs = row_runs(south_mask)
+        e_runs = col_runs(east_mask)
+        w_runs = col_runs(west_mask)
+
+        for r_idx, c_start, c_end in n_runs:
+            add_h(r_idx, c_start); add_h(r_idx, c_end)
+        for r_idx, c_start, c_end in s_runs:
+            add_h(r_idx + 1, c_start); add_h(r_idx + 1, c_end)
+        for c_idx, r_start, r_end in e_runs:
+            add_v(c_idx + 1, r_start); add_v(c_idx + 1, r_end)
+        for c_idx, r_start, r_end in w_runs:
+            add_v(c_idx, r_start); add_v(c_idx, r_end)
+
+        sorted_h = {k: sorted(v) for k, v in h_cuts.items()}
+        sorted_v = {k: sorted(v) for k, v in v_cuts.items()}
+
         vertex_map_2d: dict[tuple[int, int, int], int] = {}
         verts_2d: list[tuple[float, float, float]] = []
         tris_2d: list[tuple[int, int, int]] = []
@@ -315,38 +408,79 @@ def _extract_solid_mesh(
             return vid
 
         def aq(p0: tuple[int, int, int], p1: tuple[int, int, int], p2: tuple[int, int, int], p3: tuple[int, int, int]) -> None:
-            v0 = gv(*p0)
-            v1 = gv(*p1)
-            v2 = gv(*p2)
-            v3 = gv(*p3)
+            v0 = gv(*p0); v1 = gv(*p1); v2 = gv(*p2); v3 = gv(*p3)
             tris_2d.append((v0, v1, v2))
             tris_2d.append((v0, v2, v3))
 
-        # Top (+Z) and Bottom (-Z) faces
-        for iy, ix in zip(*np.nonzero(mask2d)):
-            iyi, ixi = int(iy), int(ix)
-            aq((1, iyi + 1, ixi), (1, iyi + 1, ixi + 1), (1, iyi, ixi + 1), (1, iyi, ixi))
-            aq((0, iyi + 1, ixi), (0, iyi, ixi), (0, iyi, ixi + 1), (0, iyi + 1, ixi + 1))
+        def span_cuts(lookup: dict[int, list[int]], key: int, a: int, b: int) -> list[int]:
+            pts = lookup.get(key)
+            if not pts:
+                return [a, b]
+            return [p for p in pts if a <= p <= b]
 
-        # North (+Y) side walls
-        for iy, ix in zip(*np.nonzero(mask2d & ~pad2[0:ny, 1 : nx + 1])):
-            iyi, ixi = int(iy), int(ix)
-            aq((0, iyi, ixi), (1, iyi, ixi), (1, iyi, ixi + 1), (0, iyi, ixi + 1))
+        # Emit top (+Z) and bottom (-Z) merged rectangles with exact perimeter cut vertices
+        for r0, c0, rh, rw in rects:
+            r1 = r0 + rh
+            c1 = c0 + rw
+            top_cs = span_cuts(sorted_h, r0, c0, c1)        # c0 -> c1
+            bot_cs = span_cuts(sorted_h, r1, c0, c1)        # c0 -> c1
+            left_rs = span_cuts(sorted_v, c0, r0, r1)       # r0 -> r1
+            right_rs = span_cuts(sorted_v, c1, r0, r1)      # r0 -> r1
 
-        # South (-Y) side walls
-        for iy, ix in zip(*np.nonzero(mask2d & ~pad2[2 : ny + 2, 1 : nx + 1])):
-            iyi, ixi = int(iy), int(ix)
-            aq((0, iyi + 1, ixi), (0, iyi + 1, ixi + 1), (1, iyi + 1, ixi + 1), (1, iyi + 1, ixi))
+            if len(top_cs) == 2 and len(bot_cs) == 2 and len(left_rs) == 2 and len(right_rs) == 2:
+                # Fast pure quad (no interior collinear vertices)
+                aq((1, r1, c0), (1, r1, c1), (1, r0, c1), (1, r0, c0))
+                aq((0, r1, c0), (0, r0, c0), (0, r0, c1), (0, r1, c1))
+                continue
 
-        # East (+X) side walls
-        for iy, ix in zip(*np.nonzero(mask2d & ~pad2[1 : ny + 1, 2 : nx + 2])):
-            iyi, ixi = int(iy), int(ix)
-            aq((0, iyi + 1, ixi + 1), (0, iyi, ixi + 1), (1, iyi, ixi + 1), (1, iyi + 1, ixi + 1))
+            # Build CCW perimeter in (r, c) for +Z face: (r1, c0) -> (r1, c1) -> (r0, c1) -> (r0, c0)
+            perim: list[tuple[int, int]] = []
+            for c in bot_cs[:-1]:
+                perim.append((r1, c))
+            for r in reversed(right_rs[1:]):
+                perim.append((r, c1))
+            for c in reversed(top_cs[1:]):
+                perim.append((r0, c))
+            for r in left_rs[:-1]:
+                perim.append((r, c0))
 
-        # West (-X) side walls
-        for iy, ix in zip(*np.nonzero(mask2d & ~pad2[1 : ny + 1, 0:nx])):
-            iyi, ixi = int(iy), int(ix)
-            aq((0, iyi + 1, ixi), (1, iyi + 1, ixi), (1, iyi, ixi), (0, iyi, ixi))
+            # Fan from the rectangle's interior center so every perimeter edge (perim[i], perim[i+1])
+            # is emitted verbatim with ZERO collinear degeneracies and ZERO T-junctions.
+            cx_mm = rx(c0 + x_min) + (rw * dx) * 0.5
+            cy_mm = ry(r0 + y_min) - (rh * dy) * 0.5
+            center_t = len(verts_2d)
+            verts_2d.append((round(cx_mm, 5), round(cy_mm, 5), z1))
+            center_b = len(verts_2d)
+            verts_2d.append((round(cx_mm, 5), round(cy_mm, 5), z0))
+
+            n_p = len(perim)
+            pv_t = [gv(1, pr, pc) for pr, pc in perim]
+            pv_b = [gv(0, pr, pc) for pr, pc in perim]
+            for i in range(n_p):
+                j = (i + 1) % n_p
+                tris_2d.append((center_t, pv_t[i], pv_t[j]))
+                tris_2d.append((center_b, pv_b[j], pv_b[i]))
+
+        # Emit 1D run-length merged side walls (split only at exact corner cuts)
+        for r_idx, c_start, c_end in n_runs:
+            cuts = span_cuts(sorted_h, r_idx, c_start, c_end)
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                aq((0, r_idx, a), (1, r_idx, a), (1, r_idx, b), (0, r_idx, b))
+
+        for r_idx, c_start, c_end in s_runs:
+            cuts = span_cuts(sorted_h, r_idx + 1, c_start, c_end)
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                aq((0, r_idx + 1, a), (0, r_idx + 1, b), (1, r_idx + 1, b), (1, r_idx + 1, a))
+
+        for c_idx, r_start, r_end in e_runs:
+            cuts = span_cuts(sorted_v, c_idx + 1, r_start, r_end)
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                aq((0, b, c_idx + 1), (0, a, c_idx + 1), (1, a, c_idx + 1), (1, b, c_idx + 1))
+
+        for c_idx, r_start, r_end in w_runs:
+            cuts = span_cuts(sorted_v, c_idx, r_start, r_end)
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                aq((0, b, c_idx), (1, b, c_idx), (1, a, c_idx), (0, a, c_idx))
 
         return np.asarray(verts_2d, dtype=np.float64), np.asarray(tris_2d, dtype=np.int32)
 
