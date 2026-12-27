@@ -130,15 +130,67 @@ def _filaments_match(a: FilamentChannel, b: FilamentChannel) -> bool:
     )
 
 
+def _halftone_palette_rgb(
+    rgb: np.ndarray,
+    palette_srgb: np.ndarray,
+    dither: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Map every pixel in `rgb` (H, W, 3) float32 [0..1] to the best filament index in
+    `palette_srgb` (P, 3) using Floyd-Steinberg spatial error diffusion (when dither=True).
+
+    This ensures the TOP surface exported to generic 3MF slicers (Bambu Studio, OrcaSlicer,
+    PrusaSlicer, Cura) displays ALL colors accurately instead of hiding C/M/Y underneath an
+    opaque blanket of black filament!
+    """
+    h, w, _ = rgb.shape
+    work = rgb.astype(np.float32, copy=True)
+    idx_map = np.zeros((h, w), dtype=np.int16)
+    sim = np.zeros((h, w, 3), dtype=np.float32)
+
+    if not dither:
+        # Vectorized nearest-palette color lookup
+        diffs = work[:, :, None, :] - palette_srgb[None, None, :, :]
+        dists = np.sum(diffs * diffs, axis=-1)
+        idx_map = np.argmin(dists, axis=-1).astype(np.int16)
+        sim = palette_srgb[idx_map]
+        return idx_map, sim
+
+    for y in range(h):
+        for x in range(w):
+            old = work[y, x]
+            # Perceptually weighted RGB distance (highlights green sensitivity)
+            d = palette_srgb - old
+            dists = 0.299 * d[:, 0] ** 2 + 0.587 * d[:, 1] ** 2 + 0.114 * d[:, 2] ** 2
+            best = int(np.argmin(dists))
+            chosen = palette_srgb[best]
+            idx_map[y, x] = best
+            sim[y, x] = chosen
+            err = np.clip(old - chosen, -0.85, 0.85)
+            if x + 1 < w:
+                work[y, x + 1] += err * (7.0 / 16.0)
+            if y + 1 < h:
+                if x > 0:
+                    work[y + 1, x - 1] += err * (3.0 / 16.0)
+                work[y + 1, x] += err * (5.0 / 16.0)
+                if x + 1 < w:
+                    work[y + 1, x + 1] += err * (1.0 / 16.0)
+    return idx_map, sim
+
+
 def solve_cmyk_layers(
     img: Image.Image,
     params: PrintParameters,
     max_grid_cells: Optional[int] = None,
 ) -> SolvedLayerStack:
     """
-    Ambient-lit subtractive CMYK layer solver.
-    Models everyday viewing: ambient light travels through thin translucent CMYK filament layers,
-    reflects off the solid base plate (base_thickness_mm + base_color), and returns to the viewer.
+    Ambient-lit spatial CMYK(WK) layer solver.
+
+    Builds a solid base slab (`base_layers`), lifts the substrate up with backing filler
+    (`white` if present, otherwise `base_filament`), and puts a crisp multi-layer CMYK(WK)
+    spatial halftone cap on the exposed top surface so BOTH physical prints AND 3MF slicers
+    (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) display full-color imagery accurately with
+    zero colors buried under an opaque black blanket.
     """
     cap = settings.max_grid_cells if max_grid_cells is None else max_grid_cells
     base_layers, color_layers, snapped_base_mm, snapped_total_mm = snap_print_stack(
@@ -157,99 +209,36 @@ def solve_cmyk_layers(
     white_ch = params.filaments.get("white")
     black_ch = params.filaments.get("black")
 
-    # Separate sRGB into subtractive CMY (+ optional K shadow channel using gentle under-color removal)
-    # Using sRGB-space separation preserves chromatic hue on midtones (e.g. olive/green frogs) instead
-    # of crushing them to black before ink attenuation runs.
-    r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
-    if black_ch is not None:
-        k_raw = 1.0 - np.maximum(np.maximum(r, g), b)
-        # Apply gentle GCR/UCR curve so midtones stay vivid and only deep shadows use heavy Black
-        k_soft = np.clip((k_raw - 0.18) / 0.82, 0.0, 1.0) ** 1.65
-        denom = np.maximum(1.0 - k_soft * 0.88, 0.12)
-        c_raw = np.clip((1.0 - r - k_soft * 0.88) / denom, 0.0, 1.0)
-        m_raw = np.clip((1.0 - g - k_soft * 0.88) / denom, 0.0, 1.0)
-        y_raw = np.clip((1.0 - b - k_soft * 0.88) / denom, 0.0, 1.0)
-        k_raw = k_soft
-    else:
-        c_raw = np.clip(1.0 - r, 0.0, 1.0)
-        m_raw = np.clip(1.0 - g, 0.0, 1.0)
-        y_raw = np.clip(1.0 - b, 0.0, 1.0)
-        k_raw = np.zeros_like(r)
-
-    # Order color channels bottom-to-top: Yellow -> Magenta -> Cyan -> (Black) -> (White cap)
-    # Placing lightest ink (Y) near base and darker inks above mirrors crisp subtractive reflectance.
-    color_channels: list[FilamentChannel] = [yellow_ch, magenta_ch, cyan_ch]
-    raw_maps: list[np.ndarray] = [y_raw, m_raw, c_raw]
+    # Active palette channels ordered bottom-to-top: backing (White if present) -> Y -> M -> C -> K
+    color_channels: list[FilamentChannel] = []
+    if white_ch is not None:
+        color_channels.append(white_ch)
+    color_channels.extend([yellow_ch, magenta_ch, cyan_ch])
     if black_ch is not None:
         color_channels.append(black_ch)
-        raw_maps.append(k_raw)
 
-    # Distribute layer budget proportionally when chromatic inks are absent (e.g. deep blacks)
-    num_ink = len(color_channels)
-    per_ch_cap = max(1, color_layers // num_ink)
+    palette_srgb = np.stack([_hex_to_rgb01(ch.color_hex) for ch in color_channels], axis=0)
+    top_idx_map, sim_srgb = _halftone_palette_rgb(rgb, palette_srgb, dither=params.dither)
 
-    ink_layers: list[np.ndarray] = []
-    for ch, raw in zip(color_channels, raw_maps):
-        # Allow black to use up to the full available budget where CMY aren't needed
-        cap_for_ch = max(per_ch_cap, min(color_layers, int(math.ceil(ch.transmission_distance / max(0.04, params.layer_height_mm))))) if ch.role == "black" else per_ch_cap
-        scaled = raw * float(cap_for_ch)
-        if params.dither and cap_for_ch <= 12:
-            quant = _floyd_steinberg_quantize(scaled, cap_for_ch)
-        else:
-            quant = np.clip(np.rint(scaled), 0, cap_for_ch).astype(np.int16)
-        ink_layers.append(quant)
-
-    # Enforce strict column height sum <= color_layers (trim excess starting from top ink if needed)
-    col_sum = np.zeros((grid_h, grid_w), dtype=np.int16)
-    for arr in ink_layers:
-        col_sum += arr
-    if np.any(col_sum > color_layers):
-        excess = np.maximum(0, col_sum - color_layers)
-        for i in range(len(ink_layers) - 1, -1, -1):
-            take = np.minimum(ink_layers[i], excess)
-            ink_layers[i] = ink_layers[i] - take
-            excess = excess - take
-            col_sum = col_sum - take
-
-    # Optional white backing filler sits UNDER the ink layers (directly on top of base)
-    # so the top surface stays flat while vivid CMYK+K inks remain exposed to ambient light.
-    if white_ch is not None:
-        white_layers = np.maximum(0, color_layers - col_sum).astype(np.int16)
-        color_channels = [white_ch, *color_channels]
-        ink_layers = [white_layers, *ink_layers]
-
-    layer_counts = np.stack(ink_layers, axis=-1).astype(np.int16)
-
-    # Ambient-lit subtractive optical simulation calibrated for realistic 0.08 mm FDM prints:
-    # 1) White backing underneath the inks reflects ambient light even when printed over a dark base.
-    # 2) CMY inks blend proportionally to their quantized coverage against their actual filament hex.
-    # 3) Black ink attenuates shadows smoothly instead of collapsing midtones to pitch black.
-    base_rgb_srgb = _hex_to_rgb01(params.base_filament.color_hex)
-    sim_srgb = np.broadcast_to(base_rgb_srgb, (grid_h, grid_w, 3)).copy()
+    # Number of solid top surface layers dedicated to the exposed halftone color (~0.24–0.32 mm)
     lh = params.layer_height_mm
+    surface_layers = min(color_layers, max(1, min(4, int(round(0.24 / max(0.04, lh))))))
+    backing_layers = max(0, color_layers - surface_layers)
 
-    for idx, ch in enumerate(color_channels):
-        pigment_srgb = _hex_to_rgb01(ch.color_hex)
-        td = max(0.2, float(ch.transmission_distance))
-        thickness = layer_counts[:, :, idx].astype(np.float32) * lh
-        if ch.role == "white":
-            # Opaque white backing lifts dark bases rapidly (e.g. ~88%+ opaque by ~0.8 mm)
-            eff_td = max(0.35, min(td * 0.25, 0.85))
-            alpha = np.clip(1.0 - np.exp(-2.6 * thickness / eff_td), 0.0, 1.0)[:, :, None]
-            sim_srgb = sim_srgb * (1.0 - alpha) + pigment_srgb * alpha
-        elif ch.role == "black":
-            # Coverage normalized against black's layer cap (preserves subtle gradients in midtones)
-            max_k_layers = max(per_ch_cap, min(color_layers, int(math.ceil(td / max(0.04, lh)))))
-            k_frac = np.clip(layer_counts[:, :, idx].astype(np.float32) / float(max(1, max_k_layers)), 0.0, 1.0)
-            alpha = (k_frac ** 1.15)[:, :, None] * 0.92
-            sim_srgb = sim_srgb * (1.0 - alpha) + (sim_srgb * pigment_srgb) * alpha
-        else:
-            # Subtractive CMY mixing calibrated to per-channel quantized coverage & filament pigment
-            c_frac = np.clip(layer_counts[:, :, idx].astype(np.float32) / float(max(1, per_ch_cap)), 0.0, 1.0)[:, :, None]
-            td_gain = float(np.clip(2.8 / math.sqrt(td), 0.72, 1.0))
-            strength = np.clip(c_frac * td_gain, 0.0, 1.0)
-            attenuation = (1.0 - strength) + strength * pigment_srgb
-            sim_srgb = sim_srgb * attenuation
+    num_ch = len(color_channels)
+    layer_counts = np.zeros((grid_h, grid_w, num_ch), dtype=np.int16)
+
+    # Fill backing filler beneath the halftone top cap (using White if available, else base/first channel)
+    if backing_layers > 0:
+        backing_idx = 0
+        layer_counts[:, :, backing_idx] = backing_layers
+
+    # Assign the exposed top cap layers strictly to each pixel's chosen halftone filament
+    # so EVERY pixel shows its true intended filament color right on the top mesh in Bambu Studio!
+    for ch_idx in range(num_ch):
+        mask = top_idx_map == ch_idx
+        if mask.any():
+            layer_counts[mask, ch_idx] += surface_layers
 
     simulated_rgb = np.clip(np.rint(sim_srgb * 255.0), 0, 255).astype(np.uint8)
 

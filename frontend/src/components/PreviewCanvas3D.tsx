@@ -532,8 +532,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   };
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
+    <div className="h-full flex flex-col gap-3">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-semibold text-slate-100">3D Model &amp; Layer Stack</span>
           <span className="font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
@@ -566,11 +566,11 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           }}
           onDragLeave={() => setIsDraggingFile(false)}
           onDrop={onDrop}
-          className={`relative rounded-lg border overflow-hidden bg-slate-950 transition ${
+          className={`flex-1 min-h-0 relative rounded-lg border overflow-hidden bg-slate-950 transition ${
             isDraggingFile ? "border-emerald-400" : "border-slate-800"
           }`}
         >
-          <div ref={containerRef} className="w-full h-[65vh] min-h-[520px]" />
+          <div ref={containerRef} className="w-full h-full min-h-[420px]" />
 
           {!preview3d && !previewDataUrl && (
             <div
