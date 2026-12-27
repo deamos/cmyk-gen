@@ -295,13 +295,30 @@ def _extract_solid_mesh(
     sub = occ[z_min : z_max + 1, y_min : y_max + 1, x_min : x_max + 1]
     nz, ny, nx = sub.shape
 
-    # Fast-path 2: vertically uniform 2D extrusion with 2D rectangle merging on top/bottom
-    # and 1D run-length merging on all 4 side walls (strictly watertight & zero T-junctions!).
+    # Fast-path 2: vertically uniform 2D extrusion with 2D rectangle merging on top/bottom,
+    # 1D run-length merging on side walls, AND microscopic diagonal pinch-corner separation so
+    # EVERY directed half-edge has count==1 (ZERO non-manifold edges, ZERO reversed faces in Bambu!).
     if nz > 1 and np.all(sub == sub[0:1, :, :]):
         mask2d = sub[0]
         pad2 = np.pad(mask2d, pad_width=1, mode="constant", constant_values=False)
         z0 = rz(z_min)
         z1 = rz(z_max + 1)
+
+        # Detect 2x2 diagonal checkerboard pinch corners and separate into distinct vertices
+        # using a 0.001 mm (1-micron) chamfer inset per lobe so no 4 faces ever share one edge.
+        # Corner (r, c) sits between cells:
+        #   NW = pad2[r, c], NE = pad2[r, c+1], SW = pad2[r+1, c], SE = pad2[r+1, c+1]
+        nw_m = pad2[0 : ny + 1, 0 : nx + 1]
+        ne_m = pad2[0 : ny + 1, 1 : nx + 2]
+        sw_m = pad2[1 : ny + 2, 0 : nx + 1]
+        se_m = pad2[1 : ny + 2, 1 : nx + 2]
+        pinch_a = nw_m & se_m & ~ne_m & ~sw_m  # NW and SE occupied diagonally
+        pinch_b = ne_m & sw_m & ~nw_m & ~se_m  # NE and SW occupied diagonally
+        pinch_any = pinch_a | pinch_b
+        pinch_coords: set[tuple[int, int]] = set(
+            zip(*[arr.tolist() for arr in np.nonzero(pinch_any)])
+        )
+        eps = min(0.001, dx * 0.01, dy * 0.01)
 
         # 1. Greedy 2D rectangle merge on mask2d (every True cell covered exactly once)
         visited = np.zeros((ny, nx), dtype=bool)
@@ -324,8 +341,8 @@ def _extract_solid_mesh(
 
         # 2. Collect all horizontal & vertical corner coordinates across ALL rectangles AND
         #    exposed side walls so every split edge matches its neighbor with zero T-junctions.
-        h_cuts: dict[int, set[int]] = {}  # row_y -> set of col_x cuts
-        v_cuts: dict[int, set[int]] = {}  # col_x -> set of row_y cuts
+        h_cuts: dict[int, set[int]] = {}
+        v_cuts: dict[int, set[int]] = {}
 
         def add_h(ry_i: int, cx_i: int) -> None:
             s = h_cuts.get(ry_i)
@@ -349,7 +366,6 @@ def _extract_solid_mesh(
             add_v(c0, r0); add_v(c0, r1)
             add_v(c1, r0); add_v(c1, r1)
 
-        # Also extract 1D run-length merged side walls (N, S, E, W)
         north_mask = mask2d & ~pad2[0:ny, 1 : nx + 1]
         south_mask = mask2d & ~pad2[2 : ny + 2, 1 : nx + 1]
         east_mask = mask2d & ~pad2[1 : ny + 1, 2 : nx + 2]
@@ -394,21 +410,62 @@ def _extract_solid_mesh(
         sorted_h = {k: sorted(v) for k, v in h_cuts.items()}
         sorted_v = {k: sorted(v) for k, v in v_cuts.items()}
 
-        vertex_map_2d: dict[tuple[int, int, int], int] = {}
+        # Separate pinched corners by lobe sign: (dy_sign, dx_sign) where:
+        #   - NW lobe -> (-1, -1), SE lobe -> (+1, +1)
+        #   - NE lobe -> (-1, +1), SW lobe -> (+1, -1)
+        vertex_map_2d: dict[tuple[int, int, int, int], int] = {}
         verts_2d: list[tuple[float, float, float]] = []
         tris_2d: list[tuple[int, int, int]] = []
 
-        def gv(top: int, iy: int, ix: int) -> int:
-            key = (top, iy, ix)
+        def gv(top: int, iy: int, ix: int, lobe: int = 0) -> int:
+            # lobe=0 for regular vertices, lobe=1 or 2 for separated diagonal pinch corners
+            if (iy, ix) not in pinch_coords:
+                lobe = 0
+            key = (top, iy, ix, lobe)
             vid = vertex_map_2d.get(key)
             if vid is None:
                 vid = len(verts_2d)
                 vertex_map_2d[key] = vid
-                verts_2d.append((rx(ix + x_min), ry(iy + y_min), z1 if top else z0))
+                wx = rx(ix + x_min)
+                wy = ry(iy + y_min)
+                if lobe != 0:
+                    # Shift slightly into the owning cell's interior so the two diagonal lobes
+                    # are cleanly separated by 2*eps (zero shared non-manifold vertical edge!)
+                    if pinch_a[iy, ix]:
+                        # NW (lobe 1): x-eps, y+eps; SE (lobe 2): x+eps, y-eps
+                        wx += -eps if lobe == 1 else eps
+                        wy += eps if lobe == 1 else -eps
+                    else:
+                        # NE (lobe 1): x+eps, y+eps; SW (lobe 2): x-eps, y-eps
+                        wx += eps if lobe == 1 else -eps
+                        wy += eps if lobe == 1 else -eps
+                verts_2d.append((round(wx, 5), round(wy, 5), z1 if top else z0))
             return vid
 
-        def aq(p0: tuple[int, int, int], p1: tuple[int, int, int], p2: tuple[int, int, int], p3: tuple[int, int, int]) -> None:
-            v0 = gv(*p0); v1 = gv(*p1); v2 = gv(*p2); v3 = gv(*p3)
+        def lobe_for_cell_corner(cell_r: int, cell_c: int, corner_r: int, corner_c: int) -> int:
+            """Return which lobe (0, 1, or 2) owns corner (corner_r, corner_c) from cell (cell_r, cell_c)."""
+            if (corner_r, corner_c) not in pinch_coords:
+                return 0
+            # Is the cell strictly NW/NE (above) the corner row?
+            above = cell_r < corner_r
+            left_of = cell_c < corner_c
+            if pinch_a[corner_r, corner_c]:
+                return 1 if (above and left_of) else 2
+            # pinch_b: NE (above & right) -> 1, SW (below & left) -> 2
+            return 1 if (above and not left_of) else 2
+
+        def aq_l(
+            p0: tuple[int, int, int],
+            p1: tuple[int, int, int],
+            p2: tuple[int, int, int],
+            p3: tuple[int, int, int],
+            cell_r: int,
+            cell_c: int,
+        ) -> None:
+            v0 = gv(p0[0], p0[1], p0[2], lobe_for_cell_corner(cell_r, cell_c, p0[1], p0[2]))
+            v1 = gv(p1[0], p1[1], p1[2], lobe_for_cell_corner(cell_r, cell_c, p1[1], p1[2]))
+            v2 = gv(p2[0], p2[1], p2[2], lobe_for_cell_corner(cell_r, cell_c, p2[1], p2[2]))
+            v3 = gv(p3[0], p3[1], p3[2], lobe_for_cell_corner(cell_r, cell_c, p3[1], p3[2]))
             tris_2d.append((v0, v1, v2))
             tris_2d.append((v0, v2, v3))
 
@@ -422,18 +479,27 @@ def _extract_solid_mesh(
         for r0, c0, rh, rw in rects:
             r1 = r0 + rh
             c1 = c0 + rw
-            top_cs = span_cuts(sorted_h, r0, c0, c1)        # c0 -> c1
-            bot_cs = span_cuts(sorted_h, r1, c0, c1)        # c0 -> c1
-            left_rs = span_cuts(sorted_v, c0, r0, r1)       # r0 -> r1
-            right_rs = span_cuts(sorted_v, c1, r0, r1)      # r0 -> r1
+            top_cs = span_cuts(sorted_h, r0, c0, c1)
+            bot_cs = span_cuts(sorted_h, r1, c0, c1)
+            left_rs = span_cuts(sorted_v, c0, r0, r1)
+            right_rs = span_cuts(sorted_v, c1, r0, r1)
+
+            def rect_lobe(pr: int, pc: int) -> int:
+                # Pick a cell inside [r0..r1-1] x [c0..c1-1] adjacent to corner (pr, pc)
+                cr = min(r1 - 1, max(r0, pr - 1 if pr == r1 else pr))
+                cc = min(c1 - 1, max(c0, pc - 1 if pc == c1 else pc))
+                return lobe_for_cell_corner(cr, cc, pr, pc)
 
             if len(top_cs) == 2 and len(bot_cs) == 2 and len(left_rs) == 2 and len(right_rs) == 2:
-                # Fast pure quad (no interior collinear vertices)
-                aq((1, r1, c0), (1, r1, c1), (1, r0, c1), (1, r0, c0))
-                aq((0, r1, c0), (0, r0, c0), (0, r0, c1), (0, r1, c1))
+                pts = [(r1, c0), (r1, c1), (r0, c1), (r0, c0)]
+                vt = [gv(1, pr, pc, rect_lobe(pr, pc)) for pr, pc in pts]
+                vb = [gv(0, pr, pc, rect_lobe(pr, pc)) for pr, pc in pts]
+                tris_2d.append((vt[0], vt[1], vt[2]))
+                tris_2d.append((vt[0], vt[2], vt[3]))
+                tris_2d.append((vb[0], vb[2], vb[1]))
+                tris_2d.append((vb[0], vb[3], vb[2]))
                 continue
 
-            # Build CCW perimeter in (r, c) for +Z face: (r1, c0) -> (r1, c1) -> (r0, c1) -> (r0, c0)
             perim: list[tuple[int, int]] = []
             for c in bot_cs[:-1]:
                 perim.append((r1, c))
@@ -444,8 +510,6 @@ def _extract_solid_mesh(
             for r in left_rs[:-1]:
                 perim.append((r, c0))
 
-            # Fan from the rectangle's interior center so every perimeter edge (perim[i], perim[i+1])
-            # is emitted verbatim with ZERO collinear degeneracies and ZERO T-junctions.
             cx_mm = rx(c0 + x_min) + (rw * dx) * 0.5
             cy_mm = ry(r0 + y_min) - (rh * dy) * 0.5
             center_t = len(verts_2d)
@@ -454,33 +518,33 @@ def _extract_solid_mesh(
             verts_2d.append((round(cx_mm, 5), round(cy_mm, 5), z0))
 
             n_p = len(perim)
-            pv_t = [gv(1, pr, pc) for pr, pc in perim]
-            pv_b = [gv(0, pr, pc) for pr, pc in perim]
+            pv_t = [gv(1, pr, pc, rect_lobe(pr, pc)) for pr, pc in perim]
+            pv_b = [gv(0, pr, pc, rect_lobe(pr, pc)) for pr, pc in perim]
             for i in range(n_p):
                 j = (i + 1) % n_p
                 tris_2d.append((center_t, pv_t[i], pv_t[j]))
                 tris_2d.append((center_b, pv_b[j], pv_b[i]))
 
-        # Emit 1D run-length merged side walls (split only at exact corner cuts)
+        # Emit 1D run-length merged side walls (each segment belongs to the occupied cell inside it)
         for r_idx, c_start, c_end in n_runs:
             cuts = span_cuts(sorted_h, r_idx, c_start, c_end)
             for a, b in zip(cuts[:-1], cuts[1:]):
-                aq((0, r_idx, a), (1, r_idx, a), (1, r_idx, b), (0, r_idx, b))
+                aq_l((0, r_idx, a), (1, r_idx, a), (1, r_idx, b), (0, r_idx, b), r_idx, a)
 
         for r_idx, c_start, c_end in s_runs:
             cuts = span_cuts(sorted_h, r_idx + 1, c_start, c_end)
             for a, b in zip(cuts[:-1], cuts[1:]):
-                aq((0, r_idx + 1, a), (0, r_idx + 1, b), (1, r_idx + 1, b), (1, r_idx + 1, a))
+                aq_l((0, r_idx + 1, a), (0, r_idx + 1, b), (1, r_idx + 1, b), (1, r_idx + 1, a), r_idx, a)
 
         for c_idx, r_start, r_end in e_runs:
             cuts = span_cuts(sorted_v, c_idx + 1, r_start, r_end)
             for a, b in zip(cuts[:-1], cuts[1:]):
-                aq((0, b, c_idx + 1), (0, a, c_idx + 1), (1, a, c_idx + 1), (1, b, c_idx + 1))
+                aq_l((0, b, c_idx + 1), (0, a, c_idx + 1), (1, a, c_idx + 1), (1, b, c_idx + 1), a, c_idx)
 
         for c_idx, r_start, r_end in w_runs:
             cuts = span_cuts(sorted_v, c_idx, r_start, r_end)
             for a, b in zip(cuts[:-1], cuts[1:]):
-                aq((0, b, c_idx), (1, b, c_idx), (1, a, c_idx), (0, a, c_idx))
+                aq_l((0, b, c_idx), (1, b, c_idx), (1, a, c_idx), (0, a, c_idx), a, c_idx)
 
         return np.asarray(verts_2d, dtype=np.float64), np.asarray(tris_2d, dtype=np.int32)
 
@@ -601,7 +665,9 @@ def verify_mesh_manifold(vertices: np.ndarray, triangles: np.ndarray) -> tuple[b
         edge_counts[(c, a)] += 1
 
     for (u, v), count in edge_counts.items():
-        if edge_counts.get((v, u), 0) != count:
+        if count != 1:
+            return False, f"Non-manifold duplicate directed edge ({u}->{v}) count={count}"
+        if edge_counts.get((v, u), 0) != 1:
             return False, f"Open or misoriented edge ({u}->{v}) count={count} vs twin={edge_counts.get((v, u), 0)}"
 
     v0 = vertices[triangles[:, 0]]
