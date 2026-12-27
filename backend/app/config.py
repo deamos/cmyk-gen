@@ -9,7 +9,7 @@ class Settings:
         self.db_path = self.data_dir / "cmyk_gen.db"
         self.default_spoolman_url = os.getenv("SPOOLMAN_URL", "").strip().rstrip("/")
         self.max_upload_mb = int(os.getenv("MAX_UPLOAD_MB", "25"))
-        self.max_grid_cells = int(os.getenv("MAX_GRID_CELLS", "500000"))
+        self.max_grid_cells = int(os.getenv("MAX_GRID_CELLS", "250000"))
         self.port = int(os.getenv("PORT", "8080"))
         self.app_version = self._load_version()
 
