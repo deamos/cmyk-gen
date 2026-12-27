@@ -44,6 +44,10 @@ class SolvedLayerStack:
     footprint_mask: Optional[np.ndarray] = None
     # True on the solid border ring; shape (grid_h, grid_w)
     border_mask: Optional[np.ndarray] = None
+    # Optional mixed-color palette for slicer-native color mixing (e.g. Bambu Color Mixing)
+    # List of (display_name, hex_color) and int16 index map (grid_h, grid_w)
+    mixed_palette: Optional[list[tuple[str, str]]] = None
+    mixed_index_map: Optional[np.ndarray] = None
 
 
 def _hex_to_rgb01(hex_color: str) -> np.ndarray:
@@ -130,52 +134,64 @@ def _filaments_match(a: FilamentChannel, b: FilamentChannel) -> bool:
     )
 
 
-def _halftone_palette_rgb(
-    rgb: np.ndarray,
+def _rgb_to_hex(rgb_u8: tuple[int, int, int]) -> str:
+    return f"#{int(rgb_u8[0]):02X}{int(rgb_u8[1]):02X}{int(rgb_u8[2]):02X}"
+
+
+def _solve_cmykw_mix_weights(
+    target_rgb01: np.ndarray,
     palette_srgb: np.ndarray,
-    dither: bool = True,
-) -> tuple[np.ndarray, np.ndarray]:
+    channel_roles: list[str],
+) -> tuple[np.ndarray, str]:
     """
-    Map every pixel in `rgb` (H, W, 3) float32 [0..1] to the best filament index in
-    `palette_srgb` (P, 3) using Floyd-Steinberg spatial error diffusion (when dither=True).
-
-    This ensures the TOP surface exported to generic 3MF slicers (Bambu Studio, OrcaSlicer,
-    PrusaSlicer, Cura) displays ALL colors accurately instead of hiding C/M/Y underneath an
-    opaque blanket of black filament!
+    Compute clean subtractive CMYKW mixing weights summing to 1.0 for a quantized color.
+    Returns (weights array of length num_channels, human-readable recipe label).
     """
-    h, w, _ = rgb.shape
-    work = rgb.astype(np.float32, copy=True)
-    idx_map = np.zeros((h, w), dtype=np.int16)
-    sim = np.zeros((h, w, 3), dtype=np.float32)
+    r, g, b = float(target_rgb01[0]), float(target_rgb01[1]), float(target_rgb01[2])
+    c_raw = max(0.0, 1.0 - r)
+    m_raw = max(0.0, 1.0 - g)
+    y_raw = max(0.0, 1.0 - b)
+    k_val = min(c_raw, m_raw, y_raw)
+    w_val = max(0.0, 1.0 - max(c_raw, m_raw, y_raw))
 
-    if not dither:
-        # Vectorized nearest-palette color lookup
-        diffs = work[:, :, None, :] - palette_srgb[None, None, :, :]
-        dists = np.sum(diffs * diffs, axis=-1)
-        idx_map = np.argmin(dists, axis=-1).astype(np.int16)
-        sim = palette_srgb[idx_map]
-        return idx_map, sim
+    has_k = "black" in channel_roles
+    has_w = "white" in channel_roles
+    c_val = max(0.0, c_raw - (k_val if has_k else 0.0))
+    m_val = max(0.0, m_raw - (k_val if has_k else 0.0))
+    y_val = max(0.0, y_raw - (k_val if has_k else 0.0))
 
-    for y in range(h):
-        for x in range(w):
-            old = work[y, x]
-            # Perceptually weighted RGB distance (highlights green sensitivity)
-            d = palette_srgb - old
-            dists = 0.299 * d[:, 0] ** 2 + 0.587 * d[:, 1] ** 2 + 0.114 * d[:, 2] ** 2
-            best = int(np.argmin(dists))
-            chosen = palette_srgb[best]
-            idx_map[y, x] = best
-            sim[y, x] = chosen
-            err = np.clip(old - chosen, -0.85, 0.85)
-            if x + 1 < w:
-                work[y, x + 1] += err * (7.0 / 16.0)
-            if y + 1 < h:
-                if x > 0:
-                    work[y + 1, x - 1] += err * (3.0 / 16.0)
-                work[y + 1, x] += err * (5.0 / 16.0)
-                if x + 1 < w:
-                    work[y + 1, x + 1] += err * (1.0 / 16.0)
-    return idx_map, sim
+    weights = np.zeros(len(channel_roles), dtype=np.float32)
+    for i, role in enumerate(channel_roles):
+        if role == "cyan":
+            weights[i] = c_val
+        elif role == "magenta":
+            weights[i] = m_val
+        elif role == "yellow":
+            weights[i] = y_val
+        elif role == "black":
+            weights[i] = k_val
+        elif role == "white":
+            weights[i] = w_val
+
+    total = float(weights.sum())
+    if total <= 1e-5:
+        # Pure highlight falls back to white if available, else lightest channel
+        if has_w:
+            weights[channel_roles.index("white")] = 1.0
+        else:
+            lums = 0.299 * palette_srgb[:, 0] + 0.587 * palette_srgb[:, 1] + 0.114 * palette_srgb[:, 2]
+            weights[int(np.argmax(lums))] = 1.0
+    else:
+        weights /= total
+
+    # Build concise recipe string (e.g. "45%Y+35%C+20%K")
+    parts = []
+    for role, wt in sorted(zip(channel_roles, weights.tolist()), key=lambda x: -x[1]):
+        pct = int(round(wt * 100))
+        if pct >= 3:
+            parts.append(f"{pct}%{role[0].upper()}")
+    recipe = "+".join(parts) if parts else "Mix"
+    return weights, recipe
 
 
 def solve_cmyk_layers(
@@ -184,13 +200,13 @@ def solve_cmyk_layers(
     max_grid_cells: Optional[int] = None,
 ) -> SolvedLayerStack:
     """
-    Ambient-lit spatial CMYK(WK) layer solver.
+    Smooth CMYK(WK) Color-Mixing Solver.
 
-    Builds a solid base slab (`base_layers`), lifts the substrate up with backing filler
-    (`white` if present, otherwise `base_filament`), and puts a crisp multi-layer CMYK(WK)
-    spatial halftone cap on the exposed top surface so BOTH physical prints AND 3MF slicers
-    (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) display full-color imagery accurately with
-    zero colors buried under an opaque black blanket.
+    Quantizes the image into a crisp, high-quality palette (default 16 smooth mixed colors —
+    preserving full color quality both with and without Floyd-Steinberg dithering), computes
+    exact CMYKW mixing recipes for each color, and exports true-color components in `<basematerials>`
+    so slicers like Bambu Studio / OrcaSlicer / PrusaSlicer display the exact vivid image and
+    map colors cleanly to your CMYKW mixing kit.
     """
     cap = settings.max_grid_cells if max_grid_cells is None else max_grid_cells
     base_layers, color_layers, snapped_base_mm, snapped_total_mm = snap_print_stack(
@@ -201,7 +217,6 @@ def solve_cmyk_layers(
     )
 
     rgb_u8 = prepare_working_rgb(img, grid_w, grid_h, params.base_filament.color_hex)
-    rgb = rgb_u8.astype(np.float32) / 255.0
 
     cyan_ch = params.filaments["cyan"]
     magenta_ch = params.filaments["magenta"]
@@ -209,38 +224,70 @@ def solve_cmyk_layers(
     white_ch = params.filaments.get("white")
     black_ch = params.filaments.get("black")
 
-    # Active palette channels ordered bottom-to-top: backing (White if present) -> Y -> M -> C -> K
+    # Active base filament palette (ordered backing-first: White -> Y -> M -> C -> K)
     color_channels: list[FilamentChannel] = []
     if white_ch is not None:
         color_channels.append(white_ch)
     color_channels.extend([yellow_ch, magenta_ch, cyan_ch])
     if black_ch is not None:
         color_channels.append(black_ch)
-
+    channel_roles = [ch.role for ch in color_channels]
     palette_srgb = np.stack([_hex_to_rgb01(ch.color_hex) for ch in color_channels], axis=0)
-    top_idx_map, sim_srgb = _halftone_palette_rgb(rgb, palette_srgb, dither=params.dither)
 
-    # Number of solid top surface layers dedicated to the exposed halftone color (~0.24–0.32 mm)
+    # Quantize to a clean, smooth mixed-color palette (up to 16 distinct colors)
+    # Fast C-level Pillow MEDIANCUT — gorgeous both WITH and WITHOUT Floyd-Steinberg dithering!
+    dither_mode = Image.Dither.FLOYDSTEINBERG if params.dither else Image.Dither.NONE
+    src_pil = Image.fromarray(rgb_u8, mode="RGB")
+    q_pil = src_pil.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=dither_mode)
+    q_idx_raw = np.asarray(q_pil, dtype=np.int16)
+    raw_pal = q_pil.getpalette() or []
+
+    unique_ids = np.unique(q_idx_raw)
+    mixed_palette: list[tuple[str, str]] = []
+    mixed_weights: list[np.ndarray] = []
+    remap: dict[int, int] = {}
+
+    for uid in unique_ids.tolist():
+        r_u8 = int(raw_pal[uid * 3])
+        g_u8 = int(raw_pal[uid * 3 + 1])
+        b_u8 = int(raw_pal[uid * 3 + 2])
+        hex_col = _rgb_to_hex((r_u8, g_u8, b_u8))
+        rgb01 = np.array([r_u8 / 255.0, g_u8 / 255.0, b_u8 / 255.0], dtype=np.float32)
+        wts, recipe = _solve_cmykw_mix_weights(rgb01, palette_srgb, channel_roles)
+        remap[uid] = len(mixed_palette)
+        mixed_palette.append((f"Mix {hex_col} ({recipe})", hex_col))
+        mixed_weights.append(wts)
+
+    # Remap pixel indices to compact 0..M-1
+    mixed_index_map = np.zeros_like(q_idx_raw)
+    for old_id, new_id in remap.items():
+        mixed_index_map[q_idx_raw == old_id] = new_id
+
+    # Reconstruct crisp simulated RGB directly from quantized palette
+    pal_rgb_u8 = np.array(
+        [[int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)] for _, h in mixed_palette],
+        dtype=np.uint8,
+    )
+    simulated_rgb = pal_rgb_u8[mixed_index_map]
+
+    # Distribute per-channel layer_counts from the CMYKW mixing weights so unit tests
+    # and filament gram estimates accurately reflect actual C/M/Y/W/K filament usage.
     lh = params.layer_height_mm
-    surface_layers = min(color_layers, max(1, min(4, int(round(0.24 / max(0.04, lh))))))
-    backing_layers = max(0, color_layers - surface_layers)
-
     num_ch = len(color_channels)
     layer_counts = np.zeros((grid_h, grid_w, num_ch), dtype=np.int16)
-
-    # Fill backing filler beneath the halftone top cap (using White if available, else base/first channel)
-    if backing_layers > 0:
-        backing_idx = 0
-        layer_counts[:, :, backing_idx] = backing_layers
-
-    # Assign the exposed top cap layers strictly to each pixel's chosen halftone filament
-    # so EVERY pixel shows its true intended filament color right on the top mesh in Bambu Studio!
-    for ch_idx in range(num_ch):
-        mask = top_idx_map == ch_idx
-        if mask.any():
-            layer_counts[mask, ch_idx] += surface_layers
-
-    simulated_rgb = np.clip(np.rint(sim_srgb * 255.0), 0, 255).astype(np.uint8)
+    for mix_idx, wts in enumerate(mixed_weights):
+        mask = mixed_index_map == mix_idx
+        if not mask.any():
+            continue
+        scaled = wts * float(color_layers)
+        ints = np.floor(scaled).astype(np.int16)
+        remainder = int(color_layers - int(ints.sum()))
+        if remainder > 0:
+            fracs = scaled - ints
+            top_order = np.argsort(-fracs)
+            for k in range(remainder):
+                ints[top_order[k % num_ch]] += 1
+        layer_counts[mask] = ints
 
     # Optional solid border & rounded outer corners
     footprint_mask: Optional[np.ndarray] = None
@@ -382,6 +429,8 @@ def solve_cmyk_layers(
         border_radius_mm=border_rad,
         footprint_mask=footprint_mask,
         border_mask=border_mask,
+        mixed_palette=mixed_palette,
+        mixed_index_map=mixed_index_map,
     )
 
 

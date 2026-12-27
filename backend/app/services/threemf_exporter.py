@@ -280,22 +280,36 @@ def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tupl
         else:
             grid[0 : stack.base_layers, :, :] = base_mat_id
 
-    current_z = np.full((ny, nx), stack.base_layers, dtype=np.int16)
-    for ch_idx, ch in enumerate(stack.color_channels):
-        counts = stack.layer_counts[:, :, ch_idx]
-        if not counts.any():
-            continue
-        mat_id = register(ch.name, ch.color_hex)
-        max_c = int(counts.max())
-        for step in range(max_c):
-            active = counts > step
-            if not active.any():
+    if stack.mixed_palette is not None and stack.mixed_index_map is not None:
+        # Export true-color mixed-filament components for crisp slicer-native Color Mixing
+        # (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) while keeping every mesh strictly manifold!
+        for mix_idx, (mix_name, mix_hex) in enumerate(stack.mixed_palette):
+            mask = stack.mixed_index_map == mix_idx
+            if stack.border_mask is not None:
+                mask = mask & ~stack.border_mask
+            if stack.footprint_mask is not None:
+                mask = mask & stack.footprint_mask
+            if not mask.any():
                 continue
-            ys, xs = np.nonzero(active)
-            zs = current_z[ys, xs] + step
-            valid = zs < nz
-            grid[zs[valid], ys[valid], xs[valid]] = mat_id
-        current_z = current_z + counts
+            mat_id = register(mix_name, mix_hex)
+            grid[stack.base_layers : stack.base_layers + stack.color_layers, mask] = mat_id
+    else:
+        current_z = np.full((ny, nx), stack.base_layers, dtype=np.int16)
+        for ch_idx, ch in enumerate(stack.color_channels):
+            counts = stack.layer_counts[:, :, ch_idx]
+            if not counts.any():
+                continue
+            mat_id = register(ch.name, ch.color_hex)
+            max_c = int(counts.max())
+            for step in range(max_c):
+                active = counts > step
+                if not active.any():
+                    continue
+                ys, xs = np.nonzero(active)
+                zs = current_z[ys, xs] + step
+                valid = zs < nz
+                grid[zs[valid], ys[valid], xs[valid]] = mat_id
+            current_z = current_z + counts
 
     # Fill solid border ring from base top up to total_layers
     if stack.border_mask is not None and stack.border_mask.any():
