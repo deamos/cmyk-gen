@@ -62,6 +62,7 @@ export interface PrintParameters {
   base_thickness_mm: number;
   pixel_size_mm: number;
   dither: boolean;
+  despeckle: boolean;
   max_colors: number;
   saturation: number;
   border_enabled: boolean;

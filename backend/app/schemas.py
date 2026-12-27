@@ -65,11 +65,12 @@ class CmykRecommendationResponse(BaseModel):
 class PrintParameters(BaseModel):
     width_mm: float = Field(ge=10.0, le=500.0)
     height_mm: float = Field(ge=10.0, le=500.0)
-    total_thickness_mm: float = Field(default=2.40, ge=0.08, le=30.0)
+    total_thickness_mm: float = Field(default=1.04, ge=0.08, le=30.0)
     layer_height_mm: float = Field(default=0.08, ge=0.04, le=0.40)
     base_thickness_mm: float = Field(default=0.40, ge=0.0, le=10.0)
     pixel_size_mm: float = Field(default=0.40, ge=0.10, le=2.00)
     dither: bool = True
+    despeckle: bool = True
     max_colors: int = Field(default=16, ge=4, le=64)
     saturation: float = Field(default=1.1, ge=0.5, le=2.0)
     border_enabled: bool = False

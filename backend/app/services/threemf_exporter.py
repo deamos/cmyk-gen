@@ -690,24 +690,18 @@ def _build_filament_grid(stack: SolvedLayerStack) -> tuple[np.ndarray, list[tupl
 
 def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> bytes:
     """
-    Export SolvedLayerStack as a pure 3MF Core Specification 1.2.3 OPC ZIP archive.
-    Uses only standard `<basematerials>` and watertight multi-component `<object>` meshes.
+    Export SolvedLayerStack as a pure 3MF Core Specification 1.2.3 OPC ZIP archive,
+    plus valid Bambu Studio `Metadata/project_settings.config` and `Metadata/model_settings.config`.
+
+    Uses direct chunked string building instead of `ET.SubElement` loops for ~5-10x faster export.
     """
+    from xml.sax.saxutils import escape as xml_escape
+
     grid, materials = _build_filament_grid(stack)
 
-    ET.register_namespace("", CORE_NS)
-    model = ET.Element(f"{{{CORE_NS}}}model", {"unit": "millimeter", "xml:lang": "en-US"})
-
-    meta_title = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Title"})
-    meta_title.text = title
-    meta_app = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Application"})
-    meta_app.text = "BambuStudio-02.09.02.65"
-    meta_bs_ver = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "BambuStudio:3mfVersion"})
-    meta_bs_ver.text = "1"
-
-    resources = ET.SubElement(model, f"{{{CORE_NS}}}resources")
-    basemats = ET.SubElement(resources, f"{{{CORE_NS}}}basematerials", {"id": "1"})
-
+    safe_title = xml_escape(title, {'"': "&quot;"})
+    base_parts: list[str] = []
+    obj_parts: list[str] = []
     component_ids: list[int] = []
     exported_materials: list[tuple[str, str]] = []
     exported_part_ids: list[tuple[int, str, str]] = []
@@ -726,38 +720,22 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
         if len(triangles) == 0:
             continue
 
-        ET.SubElement(
-            basemats,
-            f"{{{CORE_NS}}}base",
-            {"name": mat_name, "displaycolor": mat_hex},
-        )
+        safe_name = xml_escape(mat_name, {'"': "&quot;"})
+        base_parts.append(f'<base name="{safe_name}" displaycolor="{mat_hex}"/>')
 
-        obj = ET.SubElement(
-            resources,
-            f"{{{CORE_NS}}}object",
-            {
-                "id": str(next_obj_id),
-                "name": mat_name,
-                "type": "model",
-                "pid": "1",
-                "pindex": str(active_pindex),
-            },
+        v_lines = [
+            f'<vertex x="{vx:.5f}" y="{vy:.5f}" z="{vz:.5f}"/>'
+            for vx, vy, vz in vertices.tolist()
+        ]
+        t_lines = [
+            f'<triangle v1="{v1}" v2="{v2}" v3="{v3}"/>'
+            for v1, v2, v3 in triangles.tolist()
+        ]
+        obj_parts.append(
+            f'<object id="{next_obj_id}" name="{safe_name}" type="model" pid="1" pindex="{active_pindex}">'
+            f'<mesh><vertices>{"".join(v_lines)}</vertices>'
+            f'<triangles>{"".join(t_lines)}</triangles></mesh></object>'
         )
-        mesh = ET.SubElement(obj, f"{{{CORE_NS}}}mesh")
-        verts_el = ET.SubElement(mesh, f"{{{CORE_NS}}}vertices")
-        for vx, vy, vz in vertices.tolist():
-            ET.SubElement(
-                verts_el,
-                f"{{{CORE_NS}}}vertex",
-                {"x": f"{vx:.5f}", "y": f"{vy:.5f}", "z": f"{vz:.5f}"},
-            )
-        tris_el = ET.SubElement(mesh, f"{{{CORE_NS}}}triangles")
-        for v1, v2, v3 in triangles.tolist():
-            ET.SubElement(
-                tris_el,
-                f"{{{CORE_NS}}}triangle",
-                {"v1": str(v1), "v2": str(v2), "v3": str(v3)},
-            )
 
         component_ids.append(next_obj_id)
         exported_materials.append((mat_name, mat_hex))
@@ -766,19 +744,20 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
         active_pindex += 1
 
     root_obj_id = next_obj_id
-    root_obj = ET.SubElement(
-        resources,
-        f"{{{CORE_NS}}}object",
-        {"id": str(root_obj_id), "name": title, "type": "model"},
+    comp_xml = "".join(f'<component objectid="{cid}"/>' for cid in component_ids)
+    model_str = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<model xmlns="{CORE_NS}" unit="millimeter" xml:lang="en-US">'
+        f'<metadata name="Title">{safe_title}</metadata>'
+        '<metadata name="Application">BambuStudio-02.09.02.65</metadata>'
+        '<metadata name="BambuStudio:3mfVersion">1</metadata>'
+        f'<resources><basematerials id="1">{"".join(base_parts)}</basematerials>'
+        f'{"".join(obj_parts)}'
+        f'<object id="{root_obj_id}" name="{safe_title}" type="model">'
+        f'<components>{comp_xml}</components></object></resources>'
+        f'<build><item objectid="{root_obj_id}"/></build></model>'
     )
-    comps = ET.SubElement(root_obj, f"{{{CORE_NS}}}components")
-    for cid in component_ids:
-        ET.SubElement(comps, f"{{{CORE_NS}}}component", {"objectid": str(cid)})
-
-    build = ET.SubElement(model, f"{{{CORE_NS}}}build")
-    ET.SubElement(build, f"{{{CORE_NS}}}item", {"objectid": str(root_obj_id)})
-
-    model_xml = ET.tostring(model, encoding="utf-8", xml_declaration=True)
+    model_xml = model_str.encode("utf-8")
     thumbnail_png = render_preview_png(stack, max_width=256)
     project_cfg_bytes, model_cfg_bytes = _build_bambu_metadata(
         stack, exported_materials, exported_part_ids, root_obj_id, title

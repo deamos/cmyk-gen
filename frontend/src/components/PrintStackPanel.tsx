@@ -10,6 +10,7 @@ interface PrintStackPanelProps {
   activeFilaments: Record<string, FilamentChannel>;
   spoolmanSpools: SpoolmanSpool[];
   dither: boolean;
+  despeckle: boolean;
   maxColors: number;
   saturation: number;
   borderEnabled: boolean;
@@ -21,6 +22,7 @@ interface PrintStackPanelProps {
   onChangeBaseThickness: (mm: number) => void;
   onChangeBaseFilament: (ch: FilamentChannel) => void;
   onChangeDither: (val: boolean) => void;
+  onChangeDespeckle: (val: boolean) => void;
   onChangeMaxColors: (count: number) => void;
   onChangeSaturation: (val: number) => void;
   onChangeBorderEnabled: (val: boolean) => void;
@@ -39,6 +41,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   activeFilaments,
   spoolmanSpools,
   dither,
+  despeckle,
   maxColors,
   saturation,
   borderEnabled,
@@ -50,6 +53,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeBaseThickness,
   onChangeBaseFilament,
   onChangeDither,
+  onChangeDespeckle,
   onChangeMaxColors,
   onChangeSaturation,
   onChangeBorderEnabled,
@@ -423,15 +427,26 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
         </div>
       </div>
 
-      <label className="flex items-center gap-2 pt-2 border-t border-slate-800 text-xs text-slate-300 cursor-pointer select-none">
-        <input
-          type="checkbox"
-          checked={dither}
-          onChange={(e) => onChangeDither(e.target.checked)}
-          className="accent-emerald-500 rounded"
-        />
-        <span>Floyd-Steinberg dithering (smoother gradients)</span>
-      </label>
+      <div className="space-y-2 pt-2 border-t border-slate-800">
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={dither}
+            onChange={(e) => onChangeDither(e.target.checked)}
+            className="accent-emerald-500 rounded"
+          />
+          <span>Floyd-Steinberg dithering (smoother gradients)</span>
+        </label>
+        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={despeckle}
+            onChange={(e) => onChangeDespeckle(e.target.checked)}
+            className="accent-emerald-500 rounded"
+          />
+          <span>Despeckle 1-px islands (faster slicing)</span>
+        </label>
+      </div>
     </section>
   );
 };

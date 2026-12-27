@@ -135,6 +135,36 @@ def _filaments_match(a: FilamentChannel, b: FilamentChannel) -> bool:
     )
 
 
+def _despeckle_index_map(idx_map: np.ndarray) -> np.ndarray:
+    """
+    Fast vectorized despeckle pass: any pixel with zero 4-connected neighbors sharing its color
+    (an isolated 1-pixel island that forces a separate loop/retraction/toolchange on every layer
+    in Bambu Studio) is replaced by its most frequent 4-connected neighbor color.
+    """
+    h, w = idx_map.shape
+    if h < 3 or w < 3:
+        return idx_map
+    out = idx_map.copy()
+    core = out[1 : h - 1, 1 : w - 1]
+    up = out[0 : h - 2, 1 : w - 1]
+    down = out[2:h, 1 : w - 1]
+    left = out[1 : h - 1, 0 : w - 2]
+    right = out[1 : h - 1, 2:w]
+
+    isolated = (core != up) & (core != down) & (core != left) & (core != right)
+    if not isolated.any():
+        return out
+
+    # Pick majority neighbor among (up, down, left, right)
+    ys, xs = np.nonzero(isolated)
+    for r, c in zip(ys.tolist(), xs.tolist()):
+        vals = (int(up[r, c]), int(down[r, c]), int(left[r, c]), int(right[r, c]))
+        # Choose most common value; ties go to `up`/`left` naturally
+        best = max(set(vals), key=vals.count)
+        out[r + 1, c + 1] = best
+    return out
+
+
 def _rgb_to_hex(rgb_u8: tuple[int, int, int]) -> str:
     return f"#{int(rgb_u8[0]):02X}{int(rgb_u8[1]):02X}{int(rgb_u8[2]):02X}"
 
@@ -270,6 +300,10 @@ def solve_cmyk_layers(
     mixed_index_map = np.zeros_like(q_idx_raw)
     for old_id, new_id in remap.items():
         mixed_index_map[q_idx_raw == old_id] = new_id
+
+    # Clean up isolated 1-pixel islands for dramatically faster slicing & cleaner prints
+    if params.despeckle:
+        mixed_index_map = _despeckle_index_map(mixed_index_map)
 
     # Reconstruct crisp simulated RGB directly from quantized palette
     pal_rgb_u8 = np.array(

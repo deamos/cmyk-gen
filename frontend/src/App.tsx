@@ -60,14 +60,15 @@ export function App() {
   const [lockAspect, setLockAspect] = useState(true);
   const [baseWidthMm, setBaseWidthMm] = useState(120);
   const [baseHeightMm, setBaseHeightMm] = useState(90);
-  const [baseTotalMm, setBaseTotalMm] = useState(2.4);
+  const [baseTotalMm, setBaseTotalMm] = useState(1.04);
   const [widthMm, setWidthMm] = useState(120);
   const [heightMm, setHeightMm] = useState(90);
-  const [totalThicknessMm, setTotalThicknessMm] = useState(2.4);
+  const [totalThicknessMm, setTotalThicknessMm] = useState(1.04);
   const [layerHeightMm, setLayerHeightMm] = useState(0.08);
   const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
   const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
   const [dither, setDither] = useState(true);
+  const [despeckle, setDespeckle] = useState(true);
   const [maxColors, setMaxColors] = useState(16);
   const [saturation, setSaturation] = useState(1.1);
   const [borderEnabled, setBorderEnabled] = useState(false);
@@ -114,6 +115,7 @@ export function App() {
       base_thickness_mm: baseThicknessMm,
       pixel_size_mm: pixelSizeMm,
       dither,
+      despeckle,
       max_colors: maxColors,
       saturation,
       border_enabled: borderEnabled,
@@ -132,6 +134,7 @@ export function App() {
       layerHeightMm,
       pixelSizeMm,
       dither,
+      despeckle,
       maxColors,
       saturation,
       borderEnabled,
@@ -335,6 +338,7 @@ export function App() {
             activeFilaments={filaments}
             spoolmanSpools={spoolmanSpools}
             dither={dither}
+            despeckle={despeckle}
             maxColors={maxColors}
             saturation={saturation}
             onChangeLayerHeight={(lh) => {
@@ -348,6 +352,7 @@ export function App() {
             }}
             onChangeBaseFilament={setBaseFilament}
             onChangeDither={setDither}
+            onChangeDespeckle={setDespeckle}
             onChangeMaxColors={setMaxColors}
             onChangeSaturation={setSaturation}
             borderEnabled={borderEnabled}
