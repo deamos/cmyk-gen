@@ -1,7 +1,9 @@
 import io
+import json
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
+from pathlib import Path
 from typing import Optional
 
 import numpy as np
@@ -10,6 +12,146 @@ from .color_engine import SolvedLayerStack, render_preview_png
 from .spoolman import normalize_hex_color
 
 CORE_NS = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+_BAMBU_TEMPLATE_PATH = Path(__file__).resolve().parents[1] / "templates" / "bambu_project_settings.json"
+_TEMPLATE_FILAMENT_COUNT = 8
+
+
+def _load_bambu_template() -> dict:
+    return json.loads(_BAMBU_TEMPLATE_PATH.read_text(encoding="utf-8"))
+
+
+def _resize_per_filament_arrays(cfg: dict, target_count: int) -> None:
+    """Resize all per-filament array keys (length 8 in the template) to `target_count`."""
+    for key, val in cfg.items():
+        if isinstance(val, list) and len(val) == _TEMPLATE_FILAMENT_COUNT:
+            if target_count <= len(val):
+                cfg[key] = val[:target_count]
+            else:
+                pad_val = val[-1]
+                cfg[key] = [*val, *[pad_val for _ in range(target_count - len(val))]]
+
+
+def _build_bambu_metadata(
+    stack: SolvedLayerStack,
+    exported_materials: list[tuple[str, str]],
+    exported_part_ids: list[tuple[int, str, str]],
+    root_obj_id: int,
+    title: str,
+) -> tuple[bytes, bytes]:
+    """
+    Build valid Bambu Studio `Metadata/project_settings.config` (644-key schema cloned
+    from Bambu Studio 02.09.02.65) and `Metadata/model_settings.config` so Bambu Studio
+    automatically populates both physical CMYKW base spools and exact virtual Mixed Filaments.
+
+    Standard 3MF slicers (PrusaSlicer, Cura, SuperSlicer) safely ignore Metadata/*.config.
+    """
+    # 1. Register physical base filaments first (1-based slots 1..P)
+    filament_colours: list[str] = []
+    filament_types: list[str] = []
+    filament_is_mixed: list[str] = []
+    filament_mixed_components: list[str] = []
+    filament_mixed_sublayer_ratios: list[str] = []
+    hex_to_slot: dict[str, int] = {}
+
+    def add_physical(hex_col: str, material: str) -> int:
+        norm = normalize_hex_color(hex_col)
+        if norm in hex_to_slot:
+            return hex_to_slot[norm]
+        slot_1based = len(filament_colours) + 1
+        hex_to_slot[norm] = slot_1based
+        filament_colours.append(norm)
+        mat = (material or "PLA").upper()
+        filament_types.append("PLA" if mat.startswith("PLA") else mat)
+        filament_is_mixed.append("0")
+        filament_mixed_components.append("")
+        filament_mixed_sublayer_ratios.append("")
+        return slot_1based
+
+    # Register every active CMYK(WK) physical filament
+    ch_slot_1based: list[int] = [add_physical(ch.color_hex, ch.material) for ch in stack.color_channels]
+    if stack.base_layers > 0:
+        add_physical(stack.base_filament.color_hex, stack.base_filament.material)
+    if stack.border_mask is not None and stack.border_mask.any():
+        add_physical(stack.border_color_hex, stack.base_filament.material)
+
+    # 2. Register each virtual mixed color referencing 1-based physical CMYKW slots
+    mix_name_to_weights: dict[str, np.ndarray] = {}
+    if stack.mixed_palette is not None and stack.mixed_weights is not None:
+        for (mix_name, _mix_hex), wts in zip(stack.mixed_palette, stack.mixed_weights):
+            mix_name_to_weights[mix_name] = wts
+
+    mat_name_to_slot: dict[str, int] = {}
+    for mat_name, mat_hex in exported_materials:
+        norm = normalize_hex_color(mat_hex)
+        if mat_name in mix_name_to_weights:
+            wts = mix_name_to_weights[mat_name]
+            # Merge weights by physical slot in case two channels share the same hex
+            slot_weight: dict[int, float] = {}
+            for idx, w in enumerate(wts.tolist()):
+                if float(w) >= 0.03:
+                    s = ch_slot_1based[idx]
+                    slot_weight[s] = slot_weight.get(s, 0.0) + float(w)
+            pairs = sorted(slot_weight.items(), key=lambda x: x[0])
+            if not pairs:
+                best_idx = int(np.argmax(wts))
+                pairs = [(ch_slot_1based[best_idx], 1.0)]
+            if len(pairs) == 1:
+                mat_name_to_slot[mat_name] = pairs[0][0]
+                continue
+
+            total_w = sum(w for _, w in pairs)
+            ratios = [round(w / total_w, 4) for _, w in pairs]
+            ratios[-1] = round(1.0 - sum(ratios[:-1]), 4)
+
+            slot_1based = len(filament_colours) + 1
+            filament_colours.append(norm)
+            filament_types.append("PLA")
+            filament_is_mixed.append("1")
+            filament_mixed_components.append(",".join(str(s) for s, _ in pairs))
+            filament_mixed_sublayer_ratios.append(",".join(f"{r:.4f}" for r in ratios))
+            mat_name_to_slot[mat_name] = slot_1based
+        else:
+            mat_name_to_slot[mat_name] = add_physical(norm, stack.base_filament.material)
+
+    total_filaments = len(filament_colours)
+    cfg = _load_bambu_template()
+    _resize_per_filament_arrays(cfg, total_filaments)
+
+    cfg["filament_colour"] = filament_colours
+    cfg["filament_multi_colour"] = list(filament_colours)
+    cfg["filament_colour_type"] = ["1"] * total_filaments
+    cfg["default_filament_colour"] = [""] * total_filaments
+    cfg["filament_type"] = filament_types
+    cfg["filament_is_mixed"] = filament_is_mixed
+    cfg["filament_mixed_components"] = filament_mixed_components
+    cfg["filament_mixed_sublayer_ratios"] = filament_mixed_sublayer_ratios
+    cfg["filament_mixed_gradient"] = ["0"] * total_filaments
+    cfg["filament_mixed_gradient_curve"] = [""] * total_filaments
+    cfg["filament_mixed_gradient_per_part"] = ["0"] * total_filaments
+    cfg["filament_mixed_gradient_range"] = [""] * total_filaments
+    cfg["filament_settings_id"] = ["Bambu PLA Palette @BBL H3C"] * total_filaments
+
+    project_cfg_bytes = json.dumps(cfg, indent=2).encode("utf-8")
+
+    # 3. Build Metadata/model_settings.config binding plate + every part ID to its 1-based extruder slot
+    cfg_root = ET.Element("config")
+    obj_el = ET.SubElement(cfg_root, "object", {"id": str(root_obj_id)})
+    ET.SubElement(obj_el, "metadata", {"key": "name", "value": title})
+    ET.SubElement(obj_el, "metadata", {"key": "extruder", "value": "1"})
+    for part_id, part_name, _part_hex in exported_part_ids:
+        slot = mat_name_to_slot.get(part_name, 1)
+        part_el = ET.SubElement(obj_el, "part", {"id": str(part_id), "subtype": "normal_part"})
+        ET.SubElement(part_el, "metadata", {"key": "name", "value": part_name})
+        ET.SubElement(part_el, "metadata", {"key": "extruder", "value": str(slot)})
+
+    plate_el = ET.SubElement(cfg_root, "plate")
+    ET.SubElement(plate_el, "metadata", {"key": "plater_id", "value": "1"})
+    ET.SubElement(plate_el, "metadata", {"key": "plater_name", "value": ""})
+    ET.SubElement(plate_el, "metadata", {"key": "locked", "value": "false"})
+    ET.SubElement(plate_el, "metadata", {"key": "filament_map_mode", "value": "Auto For Match"})
+
+    model_cfg_bytes = ET.tostring(cfg_root, encoding="utf-8", xml_declaration=True)
+    return project_cfg_bytes, model_cfg_bytes
 
 CONTENT_TYPES_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -332,12 +474,16 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
     meta_title = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Title"})
     meta_title.text = title
     meta_app = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "Application"})
-    meta_app.text = "CMYK-Gen"
+    meta_app.text = "BambuStudio-02.09.02.65"
+    meta_bs_ver = ET.SubElement(model, f"{{{CORE_NS}}}metadata", {"name": "BambuStudio:3mfVersion"})
+    meta_bs_ver.text = "1"
 
     resources = ET.SubElement(model, f"{{{CORE_NS}}}resources")
     basemats = ET.SubElement(resources, f"{{{CORE_NS}}}basematerials", {"id": "1"})
 
     component_ids: list[int] = []
+    exported_materials: list[tuple[str, str]] = []
+    exported_part_ids: list[tuple[int, str, str]] = []
     next_obj_id = 2
     dx = stack.voxel_xy_mm
     dy = stack.voxel_xy_mm
@@ -387,6 +533,8 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
             )
 
         component_ids.append(next_obj_id)
+        exported_materials.append((mat_name, mat_hex))
+        exported_part_ids.append((next_obj_id, mat_name, mat_hex))
         next_obj_id += 1
         active_pindex += 1
 
@@ -405,6 +553,9 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
 
     model_xml = ET.tostring(model, encoding="utf-8", xml_declaration=True)
     thumbnail_png = render_preview_png(stack, max_width=256)
+    project_cfg_bytes, model_cfg_bytes = _build_bambu_metadata(
+        stack, exported_materials, exported_part_ids, root_obj_id, title
+    )
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -412,4 +563,6 @@ def export_cmyk_3mf(stack: SolvedLayerStack, title: str = "CMYK-Gen Print") -> b
         zf.writestr("_rels/.rels", RELS_XML)
         zf.writestr("3D/3dmodel.model", model_xml)
         zf.writestr("Metadata/thumbnail.png", thumbnail_png)
+        zf.writestr("Metadata/project_settings.config", project_cfg_bytes)
+        zf.writestr("Metadata/model_settings.config", model_cfg_bytes)
     return buf.getvalue()
