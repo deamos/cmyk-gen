@@ -1,0 +1,353 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  download3mf,
+  fetchPreview,
+  getSettings,
+  listPresets,
+  listSpoolmanSpools,
+  recommendCmykFromSpoolman,
+  uploadProjectImage,
+} from "./api/client";
+import { DimensionsPanel } from "./components/DimensionsPanel";
+import { FilamentPanel } from "./components/FilamentPanel";
+import { PreviewCanvas2D } from "./components/PreviewCanvas2D";
+import { PreviewCanvas3D } from "./components/PreviewCanvas3D";
+import { PrintStackPanel } from "./components/PrintStackPanel";
+import { SettingsModal } from "./components/SettingsModal";
+import { StatsBar } from "./components/StatsBar";
+import { TopBar } from "./components/TopBar";
+import type {
+  FilamentChannel,
+  FilamentPreset,
+  PreviewResponse,
+  PrintParameters,
+  ProjectUploadResponse,
+  SettingsOut,
+  SpoolmanSpool,
+} from "./types/cmyk";
+import { DebouncedPreviewController } from "./utils/previewSync";
+import { clampTotalThickness } from "./utils/sizing";
+
+const DEFAULT_FILAMENTS: Record<string, FilamentChannel> = {
+  cyan: { role: "cyan", name: "Bambu PLA Basic Cyan", vendor: "Bambu Lab", material: "PLA", color_hex: "#0086D6", transmission_distance: 3.5, density: 1.24 },
+  magenta: { role: "magenta", name: "Bambu PLA Basic Magenta", vendor: "Bambu Lab", material: "PLA", color_hex: "#EC008C", transmission_distance: 3.0, density: 1.24 },
+  yellow: { role: "yellow", name: "Bambu PLA Basic Yellow", vendor: "Bambu Lab", material: "PLA", color_hex: "#F4EE2A", transmission_distance: 6.0, density: 1.24 },
+  white: { role: "white", name: "Bambu PLA Jade White", vendor: "Bambu Lab", material: "PLA", color_hex: "#FFFFFF", transmission_distance: 5.0, density: 1.24 },
+  black: { role: "black", name: "Bambu PLA Basic Black", vendor: "Bambu Lab", material: "PLA", color_hex: "#1A1A1A", transmission_distance: 0.6, density: 1.24 },
+};
+
+export function App() {
+  const [settings, setSettings] = useState<SettingsOut | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [presets, setPresets] = useState<FilamentPreset[]>([]);
+  const [selectedPresetId, setSelectedPresetId] = useState("bambu-pla-basic-cmyk");
+  const [source, setSource] = useState<"preset" | "spoolman">("preset");
+  const [spoolmanSpools, setSpoolmanSpools] = useState<SpoolmanSpool[]>([]);
+  const [materialFilter, setMaterialFilter] = useState("PLA");
+  const [isMatching, setIsMatching] = useState(false);
+  const [matchWarnings, setMatchWarnings] = useState<string[]>([]);
+
+  const [filaments, setFilaments] = useState<Record<string, FilamentChannel>>(DEFAULT_FILAMENTS);
+  const [baseFilament, setBaseFilament] = useState<FilamentChannel>(DEFAULT_FILAMENTS.white);
+
+  const [project, setProject] = useState<ProjectUploadResponse | null>(null);
+  const [view, setView] = useState<"2d" | "3d">("2d");
+
+  const [unit, setUnit] = useState<"mm" | "pct">("mm");
+  const [lockAspect, setLockAspect] = useState(true);
+  const [baseWidthMm, setBaseWidthMm] = useState(120);
+  const [baseHeightMm, setBaseHeightMm] = useState(90);
+  const [baseTotalMm, setBaseTotalMm] = useState(2.4);
+  const [widthMm, setWidthMm] = useState(120);
+  const [heightMm, setHeightMm] = useState(90);
+  const [totalThicknessMm, setTotalThicknessMm] = useState(2.4);
+  const [layerHeightMm, setLayerHeightMm] = useState(0.08);
+  const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
+  const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
+  const [dither, setDither] = useState(true);
+
+  const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+
+  // Initial load: settings, presets, and Spoolman spools if connected
+  useEffect(() => {
+    getSettings()
+      .then((s) => {
+        setSettings(s);
+        if (s.spoolman_connected) {
+          listSpoolmanSpools().then(setSpoolmanSpools).catch(() => setSpoolmanSpools([]));
+        }
+      })
+      .catch(() => {});
+
+    listPresets()
+      .then((list) => {
+        setPresets(list);
+        const first = list.find((p) => p.id === "bambu-pla-basic-cmyk") || list[0];
+        if (first) {
+          setSelectedPresetId(first.id);
+          setFilaments(first.channels);
+          if (first.channels.white) setBaseFilament(first.channels.white);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const currentParams: PrintParameters = useMemo(
+    () => ({
+      width_mm: widthMm,
+      height_mm: heightMm,
+      total_thickness_mm: clampTotalThickness(totalThicknessMm, baseThicknessMm, layerHeightMm),
+      layer_height_mm: layerHeightMm,
+      base_thickness_mm: baseThicknessMm,
+      pixel_size_mm: pixelSizeMm,
+      dither,
+      filaments,
+      base_filament: baseFilament,
+    }),
+    [widthMm, heightMm, totalThicknessMm, baseThicknessMm, layerHeightMm, pixelSizeMm, dither, filaments, baseFilament]
+  );
+
+  const controllerRef = useRef<DebouncedPreviewController<{ id: string; params: PrintParameters }, PreviewResponse> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new DebouncedPreviewController(
+      ({ id, params }, signal) => fetchPreview(id, params, signal),
+      (res) => {
+        setPreview(res);
+        setIsPreviewLoading(false);
+        setErrorMsg("");
+      },
+      (err) => {
+        setIsPreviewLoading(false);
+        setErrorMsg(err instanceof Error ? err.message : "Preview failed");
+      },
+      200
+    );
+  }
+
+  useEffect(() => {
+    if (!project) return;
+    setIsPreviewLoading(true);
+    controllerRef.current?.schedule({ id: project.project_id, params: currentParams });
+  }, [project, currentParams]);
+
+  useEffect(() => () => controllerRef.current?.cancel(), []);
+
+  const handleUploadFile = async (file: File) => {
+    setErrorMsg("");
+    try {
+      const uploaded = await uploadProjectImage(file);
+      const nextW = 120;
+      const nextH = Number((nextW / Math.max(0.1, uploaded.aspect_ratio)).toFixed(1));
+      setProject(uploaded);
+      setBaseWidthMm(nextW);
+      setBaseHeightMm(nextH);
+      setBaseTotalMm(totalThicknessMm);
+      setWidthMm(nextW);
+      setHeightMm(nextH);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Image upload failed");
+    }
+  };
+
+  const handleSelectPreset = (id: string) => {
+    setSelectedPresetId(id);
+    const preset = presets.find((p) => p.id === id);
+    if (!preset) return;
+    setFilaments(preset.channels);
+    if (preset.channels.white) setBaseFilament(preset.channels.white);
+    setMatchWarnings([]);
+  };
+
+  const handleAutoMatch = async () => {
+    setIsMatching(true);
+    setErrorMsg("");
+    try {
+      const res = await recommendCmykFromSpoolman(materialFilter);
+      const next: Record<string, FilamentChannel> = { ...filaments };
+      for (const [role, ch] of Object.entries(res.selected)) {
+        if (ch) next[role] = ch;
+      }
+      setFilaments(next);
+      if (next.white) setBaseFilament(next.white);
+      setMatchWarnings(res.warnings);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Spoolman auto-match failed");
+    } finally {
+      setIsMatching(false);
+    }
+  };
+
+  const handleExport = async () => {
+    if (!project) return;
+    setIsExporting(true);
+    setErrorMsg("");
+    try {
+      await download3mf(project.project_id, currentParams, project.filename);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Export 3MF failed");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+      <TopBar
+        settings={settings}
+        hasProject={Boolean(project)}
+        isExporting={isExporting}
+        onUploadFile={handleUploadFile}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onExport={handleExport}
+      />
+
+      {errorMsg && (
+        <div className="mx-4 mt-3 px-3.5 py-2 rounded-lg border border-rose-800/70 bg-rose-950/50 text-xs text-rose-200 flex items-center justify-between">
+          <span>{errorMsg}</span>
+          <button onClick={() => setErrorMsg("")} className="text-rose-300 hover:text-white">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 sm:p-4 max-w-[1600px] w-full mx-auto items-start">
+        <aside className="lg:col-span-4 xl:col-span-3 space-y-3 min-w-0">
+          <FilamentPanel
+            source={source}
+            onSourceChange={setSource}
+            presets={presets}
+            selectedPresetId={selectedPresetId}
+            onSelectPreset={handleSelectPreset}
+            filaments={filaments}
+            onUpdateChannel={(role, patch) =>
+              setFilaments((prev) => ({
+                ...prev,
+                [role]: { ...prev[role], ...patch },
+              }))
+            }
+            spoolmanConnected={Boolean(settings?.spoolman_connected)}
+            spoolmanSpools={spoolmanSpools}
+            materialFilter={materialFilter}
+            onMaterialFilterChange={setMaterialFilter}
+            isMatching={isMatching}
+            matchWarnings={matchWarnings}
+            onAutoMatch={handleAutoMatch}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+
+          <DimensionsPanel
+            unit={unit}
+            onUnitChange={setUnit}
+            lockAspect={lockAspect}
+            onLockAspectChange={setLockAspect}
+            baseWidthMm={baseWidthMm}
+            baseHeightMm={baseHeightMm}
+            baseTotalMm={baseTotalMm}
+            widthMm={widthMm}
+            heightMm={heightMm}
+            totalThicknessMm={totalThicknessMm}
+            pixelSizeMm={pixelSizeMm}
+            aspectRatio={project?.aspect_ratio ?? widthMm / Math.max(1, heightMm)}
+            onChangeWidth={setWidthMm}
+            onChangeHeight={setHeightMm}
+            onChangeTotalZ={(mm) =>
+              setTotalThicknessMm(clampTotalThickness(mm, baseThicknessMm, layerHeightMm))
+            }
+            onChangePixelSize={setPixelSizeMm}
+            onQuickSize={(w) => {
+              const ar = project?.aspect_ratio ?? widthMm / Math.max(1, heightMm);
+              setWidthMm(w);
+              setHeightMm(Number((w / ar).toFixed(1)));
+            }}
+          />
+
+          <PrintStackPanel
+            layerHeightMm={layerHeightMm}
+            baseThicknessMm={baseThicknessMm}
+            baseFilament={baseFilament}
+            activeFilaments={filaments}
+            spoolmanSpools={spoolmanSpools}
+            dither={dither}
+            onChangeLayerHeight={(lh) => {
+              setLayerHeightMm(lh);
+              setTotalThicknessMm((prev) => clampTotalThickness(prev, baseThicknessMm, lh));
+            }}
+            onChangeBaseThickness={(bt) => {
+              setBaseThicknessMm(bt);
+              setTotalThicknessMm((prev) => clampTotalThickness(prev, bt, layerHeightMm));
+            }}
+            onChangeBaseFilament={setBaseFilament}
+            onChangeDither={setDither}
+          />
+        </aside>
+
+        <main className="lg:col-span-8 xl:col-span-9 space-y-3 min-w-0">
+          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900 p-1 text-xs">
+            <button
+              onClick={() => setView("2d")}
+              className={`px-3 py-1.5 rounded-md font-medium transition ${
+                view === "2d" ? "bg-emerald-500 text-slate-950 font-semibold" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              2D Preview &amp; Resize
+            </button>
+            <button
+              onClick={() => setView("3d")}
+              className={`px-3 py-1.5 rounded-md font-medium transition ${
+                view === "3d" ? "bg-emerald-500 text-slate-950 font-semibold" : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              3D Model &amp; Layer Stack
+            </button>
+          </div>
+
+          <section className="bg-slate-900 border border-slate-800 rounded-xl p-4">
+            {view === "2d" ? (
+              <PreviewCanvas2D
+                originalUrl={project?.original_url ?? null}
+                previewDataUrl={preview?.preview_data_url ?? null}
+                isPreviewLoading={isPreviewLoading}
+                widthMm={widthMm}
+                heightMm={heightMm}
+                lockAspect={lockAspect}
+                layerHeightMm={layerHeightMm}
+                onUploadFile={handleUploadFile}
+                onResize={(w, h) => {
+                  setWidthMm(w);
+                  setHeightMm(h);
+                }}
+              />
+            ) : (
+              <PreviewCanvas3D preview3d={preview?.preview_3d ?? null} />
+            )}
+          </section>
+
+          <StatsBar
+            widthMm={widthMm}
+            heightMm={heightMm}
+            layerHeightMm={layerHeightMm}
+            preview={preview}
+          />
+        </main>
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(next) => {
+          setSettings(next);
+          if (next.spoolman_connected) {
+            listSpoolmanSpools().then(setSpoolmanSpools).catch(() => {});
+          }
+          setSettingsOpen(false);
+        }}
+      />
+    </div>
+  );
+}
+
+export default App;
