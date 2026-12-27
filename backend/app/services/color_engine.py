@@ -45,9 +45,8 @@ class SolvedLayerStack:
     # True on the solid border ring; shape (grid_h, grid_w)
     border_mask: Optional[np.ndarray] = None
     # Optional mixed-color palette for slicer-native color mixing (e.g. Bambu Color Mixing)
-    # List of (display_name, hex_color), matching CMYKW weight vectors, and int16 index map (grid_h, grid_w)
+    # List of (display_name, hex_color) and int16 index map (grid_h, grid_w)
     mixed_palette: Optional[list[tuple[str, str]]] = None
-    mixed_weights: Optional[list[np.ndarray]] = None
     mixed_index_map: Optional[np.ndarray] = None
 
 
@@ -431,7 +430,6 @@ def solve_cmyk_layers(
         footprint_mask=footprint_mask,
         border_mask=border_mask,
         mixed_palette=mixed_palette,
-        mixed_weights=mixed_weights,
         mixed_index_map=mixed_index_map,
     )
 
