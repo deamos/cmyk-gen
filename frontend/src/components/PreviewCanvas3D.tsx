@@ -14,6 +14,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [zSliceLayer, setZSliceLayer] = useState<number>(30);
+  const [zScale, setZScale] = useState<1 | 3>(1);
   const [webglError, setWebglError] = useState<string>("");
 
   useEffect(() => {
@@ -69,7 +70,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     const sliceMm = Math.min(preview3d.snapped_total_mm, zSliceLayer * preview3d.layer_height_mm);
     const visibleBaseMm = Math.min(preview3d.snapped_base_mm, sliceMm);
     const visibleColorMm = Math.max(0, sliceMm - visibleBaseMm);
-    const zVisualScale = 3.0; // subtle Z exaggeration so layer stack reads clearly
+    const zVisualScale = zScale;
 
     const disposables: Array<{ dispose: () => void }> = [];
 
@@ -101,11 +102,26 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     let loadedTexture: THREE.Texture | null = null;
     if (colorH > 0.01) {
       const colorGeo = new THREE.BoxGeometry(preview3d.width_mm, colorH, preview3d.height_mm);
+      // Striped side texture distinguishing the CMYK color stack from the solid base slab
+      const stripeCanvas = document.createElement("canvas");
+      stripeCanvas.width = 4;
+      stripeCanvas.height = 64;
+      const sctx = stripeCanvas.getContext("2d");
+      if (sctx) {
+        const bands = ["#1e293b", "#0086D6", "#EC008C", "#F4EE2A", "#f1f5f9"];
+        bands.forEach((hex, idx) => {
+          sctx.fillStyle = hex;
+          sctx.fillRect(0, (idx * 64) / bands.length, 4, 64 / bands.length + 1);
+        });
+      }
+      const sideTex = new THREE.CanvasTexture(stripeCanvas);
+      sideTex.colorSpace = THREE.SRGBColorSpace;
       const sideMat = new THREE.MeshStandardMaterial({
-        color: 0xcbd5e1,
-        roughness: 0.65,
+        map: sideTex,
+        roughness: 0.6,
         metalness: 0.0,
       });
+      disposables.push(sideTex);
       const topMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
       const bottomMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(preview3d.base_color_hex),
@@ -183,7 +199,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       disposables.forEach((d) => d.dispose());
       renderer.dispose();
     };
-  }, [preview3d, previewDataUrl, zSliceLayer]);
+  }, [preview3d, previewDataUrl, zSliceLayer, zScale]);
 
   if (!preview3d) {
     return (
@@ -203,17 +219,39 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
             {(zSliceLayer * preview3d.layer_height_mm).toFixed(2)} mm)
           </span>
         </div>
-        <label className="flex items-center gap-2 text-slate-400">
-          <span>Z-Slice</span>
-          <input
-            type="range"
-            min="1"
-            max={preview3d.total_layers}
-            value={zSliceLayer}
-            onChange={(e) => setZSliceLayer(Number(e.target.value))}
-            className="w-36"
-          />
-        </label>
+        <div className="flex flex-wrap items-center gap-3 text-slate-400">
+          <div className="inline-flex rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
+            <button
+              onClick={() => setZScale(1)}
+              className={`px-2 py-0.5 rounded font-medium transition ${
+                zScale === 1 ? "bg-emerald-500 text-slate-950" : "text-slate-400 hover:text-slate-200"
+              }`}
+              title="True 1:1 physical proportions"
+            >
+              1× True
+            </button>
+            <button
+              onClick={() => setZScale(3)}
+              className={`px-2 py-0.5 rounded font-medium transition ${
+                zScale === 3 ? "bg-emerald-500 text-slate-950" : "text-slate-400 hover:text-slate-200"
+              }`}
+              title="Exaggerate Z height 3× to inspect layers"
+            >
+              3× Z
+            </button>
+          </div>
+          <label className="flex items-center gap-2">
+            <span>Z-Slice</span>
+            <input
+              type="range"
+              min="1"
+              max={preview3d.total_layers}
+              value={zSliceLayer}
+              onChange={(e) => setZSliceLayer(Number(e.target.value))}
+              className="w-36"
+            />
+          </label>
+        </div>
       </div>
 
       {webglError ? (
