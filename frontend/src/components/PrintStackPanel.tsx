@@ -10,6 +10,8 @@ interface PrintStackPanelProps {
   activeFilaments: Record<string, FilamentChannel>;
   spoolmanSpools: SpoolmanSpool[];
   dither: boolean;
+  ditherStrength: number;
+  autoContrast: boolean;
   despeckle: boolean;
   maxColors: number;
   saturation: number;
@@ -22,6 +24,8 @@ interface PrintStackPanelProps {
   onChangeBaseThickness: (mm: number) => void;
   onChangeBaseFilament: (ch: FilamentChannel) => void;
   onChangeDither: (val: boolean) => void;
+  onChangeDitherStrength: (val: number) => void;
+  onChangeAutoContrast: (val: boolean) => void;
   onChangeDespeckle: (val: boolean) => void;
   onChangeMaxColors: (count: number) => void;
   onChangeSaturation: (val: number) => void;
@@ -41,6 +45,8 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   activeFilaments,
   spoolmanSpools,
   dither,
+  ditherStrength,
+  autoContrast,
   despeckle,
   maxColors,
   saturation,
@@ -53,6 +59,8 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeBaseThickness,
   onChangeBaseFilament,
   onChangeDither,
+  onChangeDitherStrength,
+  onChangeAutoContrast,
   onChangeDespeckle,
   onChangeMaxColors,
   onChangeSaturation,
@@ -431,12 +439,39 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
         <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
-            checked={dither}
-            onChange={(e) => onChangeDither(e.target.checked)}
+            checked={autoContrast}
+            onChange={(e) => onChangeAutoContrast(e.target.checked)}
             className="accent-emerald-500 rounded"
           />
-          <span>Floyd-Steinberg dithering (smoother gradients)</span>
+          <span>Auto-contrast (richer blacks &amp; highlights)</span>
         </label>
+        <div className="space-y-1">
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={dither}
+              onChange={(e) => onChangeDither(e.target.checked)}
+              className="accent-emerald-500 rounded"
+            />
+            <span>Floyd-Steinberg dithering</span>
+            {dither && (
+              <span className="ml-auto font-mono text-[11px] text-emerald-400">
+                {Math.round(ditherStrength * 100)}%
+              </span>
+            )}
+          </label>
+          {dither && (
+            <input
+              type="range"
+              min="0.1"
+              max="1"
+              step="0.05"
+              value={ditherStrength}
+              onChange={(e) => onChangeDitherStrength(parseFloat(e.target.value))}
+              className="w-full"
+            />
+          )}
+        </div>
         <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"

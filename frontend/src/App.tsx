@@ -68,6 +68,8 @@ export function App() {
   const [baseThicknessMm, setBaseThicknessMm] = useState(0.4);
   const [pixelSizeMm, setPixelSizeMm] = useState(0.4);
   const [dither, setDither] = useState(true);
+  const [ditherStrength, setDitherStrength] = useState(1.0);
+  const [autoContrast, setAutoContrast] = useState(false);
   const [despeckle, setDespeckle] = useState(false);
   const [maxColors, setMaxColors] = useState(16);
   const [saturation, setSaturation] = useState(1.1);
@@ -115,6 +117,8 @@ export function App() {
       base_thickness_mm: baseThicknessMm,
       pixel_size_mm: pixelSizeMm,
       dither,
+      dither_strength: ditherStrength,
+      auto_contrast: autoContrast,
       despeckle,
       max_colors: maxColors,
       saturation,
@@ -134,6 +138,8 @@ export function App() {
       layerHeightMm,
       pixelSizeMm,
       dither,
+      ditherStrength,
+      autoContrast,
       despeckle,
       maxColors,
       saturation,
@@ -338,6 +344,8 @@ export function App() {
             activeFilaments={filaments}
             spoolmanSpools={spoolmanSpools}
             dither={dither}
+            ditherStrength={ditherStrength}
+            autoContrast={autoContrast}
             despeckle={despeckle}
             maxColors={maxColors}
             saturation={saturation}
@@ -352,6 +360,8 @@ export function App() {
             }}
             onChangeBaseFilament={setBaseFilament}
             onChangeDither={setDither}
+            onChangeDitherStrength={setDitherStrength}
+            onChangeAutoContrast={setAutoContrast}
             onChangeDespeckle={setDespeckle}
             onChangeMaxColors={setMaxColors}
             onChangeSaturation={setSaturation}

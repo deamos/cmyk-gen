@@ -70,6 +70,8 @@ class PrintParameters(BaseModel):
     base_thickness_mm: float = Field(default=0.40, ge=0.0, le=10.0)
     pixel_size_mm: float = Field(default=0.40, ge=0.10, le=2.00)
     dither: bool = True
+    dither_strength: float = Field(default=1.0, ge=0.0, le=1.0)
+    auto_contrast: bool = False
     despeckle: bool = False
     max_colors: int = Field(default=16, ge=4, le=64)
     saturation: float = Field(default=1.1, ge=0.5, le=2.0)
