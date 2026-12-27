@@ -160,22 +160,9 @@ export const FilamentPanel: React.FC<FilamentPanelProps> = ({
                     {Math.round(ch.match_score)}%
                   </span>
                 ) : (
-                  <label className="shrink-0 flex items-center gap-1 text-[10px] font-mono text-slate-400">
-                    TD
-                    <input
-                      type="number"
-                      step="0.2"
-                      min="0.2"
-                      max="20"
-                      value={ch.transmission_distance}
-                      onChange={(e) =>
-                        onUpdateChannel(key, {
-                          transmission_distance: Math.max(0.2, parseFloat(e.target.value) || 1.0),
-                        })
-                      }
-                      className="w-12 text-right bg-slate-900 border border-slate-700 rounded px-1 py-0.5 text-slate-200"
-                    />
-                  </label>
+                  <span className="shrink-0 text-[11px] font-mono text-slate-400 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">
+                    {ch.material || "PLA"}
+                  </span>
                 )}
               </div>
 
