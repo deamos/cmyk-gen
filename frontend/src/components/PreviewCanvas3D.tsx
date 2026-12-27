@@ -1,31 +1,146 @@
 import React, { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { Upload } from "lucide-react";
 import type { Preview3DGrid } from "../types/cmyk";
+import { applyCornerDragDelta, type ResizeHandle } from "../utils/sizing";
 
 interface PreviewCanvas3DProps {
   preview3d: Preview3DGrid | null;
   previewDataUrl: string | null;
+  widthMm: number;
+  heightMm: number;
+  totalThicknessMm: number;
+  baseThicknessMm: number;
+  layerHeightMm: number;
+  baseColorHex: string;
+  lockAspect: boolean;
+  borderEnabled: boolean;
+  borderThicknessMm: number;
+  borderHeightMm: number;
+  borderColorHex: string;
+  borderRadiusMm: number;
+  onResize: (widthMm: number, heightMm: number) => void;
+  onUploadFile: (file: File) => void;
 }
+
+function makeRoundedRectShape(w: number, h: number, radius: number): THREE.Shape {
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.max(0, Math.min(radius, hw * 0.99, hh * 0.99));
+  const shape = new THREE.Shape();
+  if (r <= 0.01) {
+    shape.moveTo(-hw, -hh);
+    shape.lineTo(hw, -hh);
+    shape.lineTo(hw, hh);
+    shape.lineTo(-hw, hh);
+    shape.closePath();
+    return shape;
+  }
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  return shape;
+}
+
+function makeRoundedRectHole(w: number, h: number, radius: number): THREE.Path {
+  const hw = w / 2;
+  const hh = h / 2;
+  const r = Math.max(0, Math.min(radius, hw * 0.99, hh * 0.99));
+  const path = new THREE.Path();
+  if (r <= 0.01) {
+    path.moveTo(-hw, -hh);
+    path.lineTo(-hw, hh);
+    path.lineTo(hw, hh);
+    path.lineTo(hw, -hh);
+    path.closePath();
+    return path;
+  }
+  path.moveTo(-hw + r, -hh);
+  path.quadraticCurveTo(-hw, -hh, -hw, -hh + r);
+  path.lineTo(-hw, hh - r);
+  path.quadraticCurveTo(-hw, hh, -hw + r, hh);
+  path.lineTo(hw - r, hh);
+  path.quadraticCurveTo(hw, hh, hw, hh - r);
+  path.lineTo(hw, -hh + r);
+  path.quadraticCurveTo(hw, -hh, hw - r, -hh);
+  path.closePath();
+  return path;
+}
+
+const CORNER_DEFS: Array<{ id: ResizeHandle; sx: number; sz: number }> = [
+  { id: "nw", sx: -1, sz: -1 },
+  { id: "ne", sx: 1, sz: -1 },
+  { id: "sw", sx: -1, sz: 1 },
+  { id: "se", sx: 1, sz: 1 },
+];
 
 export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   preview3d,
   previewDataUrl,
+  widthMm,
+  heightMm,
+  totalThicknessMm,
+  baseThicknessMm,
+  layerHeightMm,
+  baseColorHex,
+  lockAspect,
+  borderEnabled,
+  borderThicknessMm,
+  borderHeightMm,
+  borderColorHex,
+  borderRadiusMm,
+  onResize,
+  onUploadFile,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [zSliceLayer, setZSliceLayer] = useState<number>(30);
-  const [zScale, setZScale] = useState<1 | 3>(1);
   const [webglError, setWebglError] = useState<string>("");
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const lh = Math.max(0.04, layerHeightMm || 0.08);
+  const baseLayers = Math.max(0, Math.round(baseThicknessMm / lh));
+  const colorStackLayers = Math.max(1, Math.round(Math.max(lh, totalThicknessMm) / lh) - baseLayers);
+  const borderLayers =
+    borderEnabled && borderThicknessMm > 0
+      ? Math.max(colorStackLayers, Math.round(borderHeightMm / lh))
+      : colorStackLayers;
+  const maxTotalLayers = baseLayers + borderLayers;
 
   useEffect(() => {
-    if (preview3d) {
-      setZSliceLayer(preview3d.total_layers);
-    }
-  }, [preview3d?.total_layers]);
+    setZSliceLayer(maxTotalLayers);
+  }, [maxTotalLayers]);
 
+  // Keep latest callbacks/props in refs so persistent pointer handlers never go stale
+  const resizeRef = useRef({ widthMm, heightMm, lockAspect, onResize });
+  resizeRef.current = { widthMm, heightMm, lockAspect, onResize };
+
+  // Persistent Three.js scene objects (created once, updated instantaneously on prop changes!)
+  const sceneCtxRef = useRef<{
+    renderer: THREE.WebGLRenderer;
+    scene: THREE.Scene;
+    camera: THREE.PerspectiveCamera;
+    controls: OrbitControls;
+    modelGroup: THREE.Group;
+    handleMeshes: THREE.Mesh[];
+    loader: THREE.TextureLoader;
+    disposables: Array<{ dispose: () => void }>;
+    textures: THREE.Texture[];
+  } | null>(null);
+
+  const cachedTopTexRef = useRef<{ url: string; tex: THREE.Texture } | null>(null);
+
+  // Initialize persistent WebGL renderer once on mount
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !preview3d) return;
+    if (!container) return;
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -49,141 +164,120 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const maxSpan = Math.max(preview3d.width_mm, preview3d.height_mm, 40);
-    const camera = new THREE.PerspectiveCamera(38, init.w / init.h, 0.5, maxSpan * 10);
-    camera.position.set(0, maxSpan * 0.85, maxSpan * 1.05);
+    const camera = new THREE.PerspectiveCamera(38, init.w / init.h, 0.5, 2000);
+    camera.position.set(0, 110, 135);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.target.set(0, 0, 0);
 
-    // Neutral everyday studio lighting
-    scene.add(new THREE.AmbientLight(0xffffff, 1.0));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.6);
-    keyLight.position.set(maxSpan, maxSpan * 1.6, maxSpan);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 0.65);
+    keyLight.position.set(140, 220, 140);
     scene.add(keyLight);
 
-    const gridHelper = new THREE.GridHelper(maxSpan * 1.6, 16, 0x334155, 0x1e293b);
+    const gridHelper = new THREE.GridHelper(320, 16, 0x334155, 0x1e293b);
     gridHelper.position.y = -0.05;
     scene.add(gridHelper);
 
-    const sliceMm = Math.min(preview3d.snapped_total_mm, zSliceLayer * preview3d.layer_height_mm);
-    const visibleBaseMm = Math.min(preview3d.snapped_base_mm, sliceMm);
-    const visibleColorMm = Math.max(0, sliceMm - visibleBaseMm);
-    const zVisualScale = zScale;
+    const modelGroup = new THREE.Group();
+    scene.add(modelGroup);
 
-    const disposables: Array<{ dispose: () => void }> = [];
+    // 4 interactive draggable corner pegs for resizing X/Y directly in 3D
+    const handleGeo = new THREE.CylinderGeometry(3.2, 3.2, 2.2, 20);
+    const handleMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
+    const handleMeshes = CORNER_DEFS.map((def) => {
+      const m = new THREE.Mesh(handleGeo, handleMat);
+      m.userData.handle = def.id;
+      scene.add(m);
+      return m;
+    });
 
-    // 1. Solid base slab resting directly on the build plate (y = 0 .. baseH)
-    const baseH = visibleBaseMm * zVisualScale;
-    if (baseH > 0) {
-      const baseGeo = new THREE.BoxGeometry(preview3d.width_mm, baseH, preview3d.height_mm);
-      const baseMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(preview3d.base_color_hex),
-        roughness: 0.72,
-        metalness: 0.05,
-      });
-      const baseMesh = new THREE.Mesh(baseGeo, baseMat);
-      baseMesh.position.y = baseH / 2;
-      scene.add(baseMesh);
+    const ctxObj = {
+      renderer,
+      scene,
+      camera,
+      controls,
+      modelGroup,
+      handleMeshes,
+      loader: new THREE.TextureLoader(),
+      disposables: [] as Array<{ dispose: () => void }>,
+      textures: [] as THREE.Texture[],
+    };
+    sceneCtxRef.current = ctxObj;
 
-      // Crisp outline on base slab so thickness reads clearly even on white/black filaments
-      const baseEdges = new THREE.EdgesGeometry(baseGeo);
-      const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.75 });
-      const baseWire = new THREE.LineSegments(baseEdges, baseEdgeMat);
-      baseWire.position.y = baseH / 2;
-      scene.add(baseWire);
+    // Raycasted 3D corner dragging on the Y=0 build plate plane
+    const raycaster = new THREE.Raycaster();
+    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    const hitPoint = new THREE.Vector3();
+    let dragState: {
+      handle: ResizeHandle;
+      startX: number;
+      startZ: number;
+      startW: number;
+      startH: number;
+    } | null = null;
 
-      disposables.push(baseGeo, baseMat, baseEdges, baseEdgeMat);
-    }
+    const getNDC = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      return new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1
+      );
+    };
 
-    // 2. Solid CMYK color stack seated flush on top of the base slab (zero hovering gap!)
-    const colorH = visibleColorMm * zVisualScale;
-    const loadedTextures: THREE.Texture[] = [];
-    if (colorH > 0.01) {
-      const colorGeo = new THREE.BoxGeometry(preview3d.width_mm, colorH, preview3d.height_mm);
-      const loader = new THREE.TextureLoader();
-
-      const makeSideMat = (dataUrl: string | undefined, fallbackHex: string) => {
-        if (!dataUrl) {
-          return new THREE.MeshStandardMaterial({
-            color: new THREE.Color(fallbackHex),
-            roughness: 0.65,
-            metalness: 0.0,
-          });
-        }
-        const tex = loader.load(dataUrl);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.minFilter = THREE.NearestFilter;
-        tex.magFilter = THREE.NearestFilter;
-        tex.generateMipmaps = false;
-        loadedTextures.push(tex);
-        return new THREE.MeshBasicMaterial({ map: tex });
-      };
-
-      const fallbackSideHex =
-        preview3d.border_enabled && (preview3d.border_thickness_mm ?? 0) > 0
-          ? preview3d.border_color_hex || "#e2e8f0"
-          : "#cbd5e1";
-
-      const st = preview3d.side_textures;
-      const matEast = makeSideMat(st?.east, fallbackSideHex);   // +X
-      const matWest = makeSideMat(st?.west, fallbackSideHex);   // -X
-      const matSouth = makeSideMat(st?.south, fallbackSideHex); // +Z
-      const matNorth = makeSideMat(st?.north, fallbackSideHex); // -Z
-
-      const topMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-      const bottomMat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(preview3d.base_color_hex),
-        roughness: 0.7,
-      });
-
-      if (previewDataUrl) {
-        const topTex = loader.load(previewDataUrl);
-        topTex.colorSpace = THREE.SRGBColorSpace;
-        topTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-        topTex.minFilter = THREE.LinearMipmapLinearFilter;
-        topTex.magFilter = THREE.LinearFilter;
-        topMat.map = topTex;
-        topMat.needsUpdate = true;
-        loadedTextures.push(topTex);
+    const onPointerDown = (e: PointerEvent) => {
+      raycaster.setFromCamera(getNDC(e), camera);
+      const hits = raycaster.intersectObjects(handleMeshes, false);
+      if (hits.length > 0 && raycaster.ray.intersectPlane(plane, hitPoint)) {
+        const handle = hits[0].object.userData.handle as ResizeHandle;
+        dragState = {
+          handle,
+          startX: hitPoint.x,
+          startZ: hitPoint.z,
+          startW: resizeRef.current.widthMm,
+          startH: resizeRef.current.heightMm,
+        };
+        controls.enabled = false;
+        renderer.domElement.style.cursor = "grabbing";
+        renderer.domElement.setPointerCapture(e.pointerId);
       }
+    };
 
-      // BoxGeometry material order: +X (east), -X (west), +Y (top), -Y (bottom), +Z (south), -Z (north)
-      const colorMesh = new THREE.Mesh(colorGeo, [
-        matEast,
-        matWest,
-        topMat,
-        bottomMat,
-        matSouth,
-        matNorth,
-      ]);
-      colorMesh.position.y = baseH + colorH / 2;
-      scene.add(colorMesh);
-
-      // Visible seam line separating Base Slab from CMYK Color Stack
-      if (baseH > 0) {
-        const hw = preview3d.width_mm / 2 + 0.12;
-        const hh = preview3d.height_mm / 2 + 0.12;
-        const seamPts = [
-          new THREE.Vector3(-hw, baseH, -hh),
-          new THREE.Vector3(hw, baseH, -hh),
-          new THREE.Vector3(hw, baseH, -hh),
-          new THREE.Vector3(hw, baseH, hh),
-          new THREE.Vector3(hw, baseH, hh),
-          new THREE.Vector3(-hw, baseH, hh),
-          new THREE.Vector3(-hw, baseH, hh),
-          new THREE.Vector3(-hw, baseH, -hh),
-        ];
-        const seamGeo = new THREE.BufferGeometry().setFromPoints(seamPts);
-        const seamMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
-        const seamLine = new THREE.LineSegments(seamGeo, seamMat);
-        scene.add(seamLine);
-        disposables.push(seamGeo, seamMat);
+    const onPointerMove = (e: PointerEvent) => {
+      raycaster.setFromCamera(getNDC(e), camera);
+      if (!dragState) {
+        const hits = raycaster.intersectObjects(handleMeshes, false);
+        renderer.domElement.style.cursor = hits.length > 0 ? "nwse-resize" : "grab";
+        return;
       }
+      if (raycaster.ray.intersectPlane(plane, hitPoint)) {
+        const dxMm = (hitPoint.x - dragState.startX) * 2;
+        const dyMm = (hitPoint.z - dragState.startZ) * 2;
+        const next = applyCornerDragDelta(
+          dragState.handle,
+          dragState.startW,
+          dragState.startH,
+          dxMm,
+          dyMm,
+          resizeRef.current.lockAspect
+        );
+        resizeRef.current.onResize(next.widthMm, next.heightMm);
+      }
+    };
 
-      disposables.push(colorGeo, matEast, matWest, matSouth, matNorth, topMat, bottomMat);
-    }
+    const onPointerUp = () => {
+      if (dragState) {
+        dragState = null;
+        controls.enabled = true;
+        renderer.domElement.style.cursor = "grab";
+      }
+    };
+
+    renderer.domElement.addEventListener("pointerdown", onPointerDown);
+    renderer.domElement.addEventListener("pointermove", onPointerMove);
+    renderer.domElement.addEventListener("pointerup", onPointerUp);
+    renderer.domElement.addEventListener("pointercancel", onPointerUp);
 
     const resizeObserver = new ResizeObserver(() => {
       const { w, h } = getSize();
@@ -204,20 +298,199 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     return () => {
       resizeObserver.disconnect();
       cancelAnimationFrame(rafId);
+      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
+      renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerup", onPointerUp);
+      renderer.domElement.removeEventListener("pointercancel", onPointerUp);
       controls.dispose();
-      loadedTextures.forEach((t) => t.dispose());
-      disposables.forEach((d) => d.dispose());
+      handleGeo.dispose();
+      handleMat.dispose();
+      cachedTopTexRef.current?.tex.dispose();
+      cachedTopTexRef.current = null;
+      ctxObj.textures.forEach((t) => t.dispose());
+      ctxObj.disposables.forEach((d) => d.dispose());
       renderer.dispose();
+      sceneCtxRef.current = null;
     };
-  }, [preview3d, previewDataUrl, zSliceLayer, zScale]);
+  }, []);
 
-  if (!preview3d) {
-    return (
-      <div className="min-h-[520px] h-[65vh] rounded-lg border border-slate-800 bg-slate-950 flex items-center justify-center text-xs text-slate-400">
-        Upload an image to inspect the 3D model and layer stack.
-      </div>
-    );
-  }
+  // Update model geometry & materials instantaneously on any prop change (no renderer teardown!)
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+
+    const { modelGroup, handleMeshes, renderer, loader } = ctx;
+    while (modelGroup.children.length > 0) {
+      modelGroup.remove(modelGroup.children[0]);
+    }
+    ctx.disposables.forEach((d) => d.dispose());
+    ctx.disposables = [];
+    ctx.textures.forEach((t) => t.dispose());
+    ctx.textures = [];
+
+    // Position the 4 interactive corner resize handles around the model footprint
+    const hw = widthMm / 2;
+    const hh = heightMm / 2;
+    CORNER_DEFS.forEach((def, idx) => {
+      handleMeshes[idx].position.set(def.sx * (hw + 2.5), 1.1, def.sz * (hh + 2.5));
+      handleMeshes[idx].visible = Boolean(previewDataUrl || preview3d);
+    });
+
+    const sliceMm = Math.min(maxTotalLayers * lh, zSliceLayer * lh);
+    const snappedBaseMm = baseLayers * lh;
+    const visibleBaseMm = Math.min(snappedBaseMm, sliceMm);
+    const visibleColorMm = Math.max(0, Math.min(colorStackLayers * lh, sliceMm - visibleBaseMm));
+    const effectiveRadius = borderEnabled ? Math.max(0, borderRadiusMm) : 0;
+    const effectiveBorderThick = borderEnabled ? Math.max(0, borderThicknessMm) : 0;
+    const visibleBorderH = borderEnabled
+      ? Math.max(0, Math.min(Math.max(colorStackLayers * lh, borderHeightMm), sliceMm - visibleBaseMm))
+      : 0;
+
+    // 1. Smooth vector Base Slab (ExtrudeGeometry matches borderRadiusMm cleanly — zero square corners!)
+    if (visibleBaseMm > 0.005) {
+      const baseShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
+      const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
+        depth: visibleBaseMm,
+        bevelEnabled: false,
+        curveSegments: 24,
+      });
+      baseGeo.rotateX(-Math.PI / 2);
+      const baseMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(baseColorHex),
+        roughness: 0.72,
+        metalness: 0.05,
+      });
+      const baseMesh = new THREE.Mesh(baseGeo, baseMat);
+      modelGroup.add(baseMesh);
+
+      const baseEdges = new THREE.EdgesGeometry(baseGeo, 25);
+      const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.65 });
+      modelGroup.add(new THREE.LineSegments(baseEdges, baseEdgeMat));
+
+      ctx.disposables.push(baseGeo, baseMat, baseEdges, baseEdgeMat);
+    }
+
+    // 2. Inner CMYK Color Stack seated flush on top of Base Slab
+    const innerW = Math.max(1, widthMm - 2 * effectiveBorderThick);
+    const innerH = Math.max(1, heightMm - 2 * effectiveBorderThick);
+    if (visibleColorMm > 0.005) {
+      const colorGeo = new THREE.BoxGeometry(innerW, visibleColorMm, innerH);
+      const makeSideMat = (dataUrl: string | undefined) => {
+        if (!dataUrl || effectiveBorderThick > 0.05) {
+          return new THREE.MeshStandardMaterial({
+            color: new THREE.Color(effectiveBorderThick > 0.05 ? borderColorHex : "#cbd5e1"),
+            roughness: 0.65,
+          });
+        }
+        const tex = loader.load(dataUrl);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.NearestFilter;
+        tex.magFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        ctx.textures.push(tex);
+        return new THREE.MeshBasicMaterial({ map: tex });
+      };
+
+      const st = preview3d?.side_textures;
+      const matEast = makeSideMat(st?.east);
+      const matWest = makeSideMat(st?.west);
+      const matSouth = makeSideMat(st?.south);
+      const matNorth = makeSideMat(st?.north);
+
+      // Reuse cached top texture when URL hasn't changed for instant zero-flicker drags!
+      let topTex: THREE.Texture | null = null;
+      if (previewDataUrl) {
+        if (cachedTopTexRef.current && cachedTopTexRef.current.url === previewDataUrl) {
+          topTex = cachedTopTexRef.current.tex;
+        } else {
+          cachedTopTexRef.current?.tex.dispose();
+          topTex = loader.load(previewDataUrl);
+          topTex.colorSpace = THREE.SRGBColorSpace;
+          topTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+          topTex.minFilter = THREE.LinearMipmapLinearFilter;
+          topTex.magFilter = THREE.LinearFilter;
+          cachedTopTexRef.current = { url: previewDataUrl, tex: topTex };
+        }
+      }
+
+      const topMat = topTex
+        ? new THREE.MeshBasicMaterial({ map: topTex })
+        : new THREE.MeshStandardMaterial({ color: 0x334155 });
+      const bottomMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(baseColorHex),
+        roughness: 0.7,
+      });
+
+      const colorMesh = new THREE.Mesh(colorGeo, [
+        matEast,
+        matWest,
+        topMat,
+        bottomMat,
+        matSouth,
+        matNorth,
+      ]);
+      colorMesh.position.y = visibleBaseMm + visibleColorMm / 2;
+      modelGroup.add(colorMesh);
+      ctx.disposables.push(colorGeo, matEast, matWest, matSouth, matNorth, topMat, bottomMat);
+    }
+
+    // 3. Smooth Vector Solid Color Border Frame (ExtrudeGeometry with exact Thickness, Height & Radius!)
+    if (borderEnabled && effectiveBorderThick > 0.05 && visibleBorderH > 0.005) {
+      const outerShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
+      const innerR = Math.max(0, effectiveRadius - effectiveBorderThick);
+      outerShape.holes.push(makeRoundedRectHole(innerW, innerH, innerR));
+
+      const borderGeo = new THREE.ExtrudeGeometry(outerShape, {
+        depth: visibleBorderH,
+        bevelEnabled: false,
+        curveSegments: 24,
+      });
+      borderGeo.rotateX(-Math.PI / 2);
+      const borderMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(borderColorHex),
+        roughness: 0.55,
+        metalness: 0.05,
+      });
+      const borderMesh = new THREE.Mesh(borderGeo, borderMat);
+      borderMesh.position.y = visibleBaseMm;
+      modelGroup.add(borderMesh);
+
+      ctx.disposables.push(borderGeo, borderMat);
+    }
+
+    // Subtle emerald seam line between Base and Color Stack
+    if (visibleBaseMm > 0.005 && (visibleColorMm > 0.005 || visibleBorderH > 0.005)) {
+      const seamShape = makeRoundedRectShape(widthMm + 0.16, heightMm + 0.16, effectiveRadius);
+      const pts = seamShape.getPoints(24).map((p) => new THREE.Vector3(p.x, visibleBaseMm, -p.y));
+      const seamGeo = new THREE.BufferGeometry().setFromPoints(pts);
+      const seamMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
+      modelGroup.add(new THREE.LineLoop(seamGeo, seamMat));
+      ctx.disposables.push(seamGeo, seamMat);
+    }
+  }, [
+    preview3d,
+    previewDataUrl,
+    widthMm,
+    heightMm,
+    baseLayers,
+    colorStackLayers,
+    maxTotalLayers,
+    lh,
+    baseColorHex,
+    borderEnabled,
+    borderThicknessMm,
+    borderHeightMm,
+    borderColorHex,
+    borderRadiusMm,
+    zSliceLayer,
+  ]);
+
+  const onDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) onUploadFile(file);
+  };
 
   return (
     <div className="space-y-3">
@@ -225,43 +498,21 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         <div className="flex items-center gap-2">
           <span className="font-semibold text-slate-100">3D Model &amp; Layer Stack</span>
           <span className="font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
-            Layer {zSliceLayer} / {preview3d.total_layers} (
-            {(zSliceLayer * preview3d.layer_height_mm).toFixed(2)} mm)
+            Layer {Math.min(zSliceLayer, maxTotalLayers)} / {maxTotalLayers} (
+            {(Math.min(zSliceLayer, maxTotalLayers) * lh).toFixed(2)} mm)
           </span>
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-slate-400">
-          <div className="inline-flex rounded-md border border-slate-700 bg-slate-950 p-0.5 text-[11px]">
-            <button
-              onClick={() => setZScale(1)}
-              className={`px-2 py-0.5 rounded font-medium transition ${
-                zScale === 1 ? "bg-emerald-500 text-slate-950" : "text-slate-400 hover:text-slate-200"
-              }`}
-              title="True 1:1 physical proportions"
-            >
-              1× True
-            </button>
-            <button
-              onClick={() => setZScale(3)}
-              className={`px-2 py-0.5 rounded font-medium transition ${
-                zScale === 3 ? "bg-emerald-500 text-slate-950" : "text-slate-400 hover:text-slate-200"
-              }`}
-              title="Exaggerate Z height 3× to inspect layers"
-            >
-              3× Z
-            </button>
-          </div>
-          <label className="flex items-center gap-2">
-            <span>Z-Slice</span>
-            <input
-              type="range"
-              min="1"
-              max={preview3d.total_layers}
-              value={zSliceLayer}
-              onChange={(e) => setZSliceLayer(Number(e.target.value))}
-              className="w-36"
-            />
-          </label>
-        </div>
+        <label className="flex items-center gap-2 text-slate-400">
+          <span>Z-Slice</span>
+          <input
+            type="range"
+            min="1"
+            max={maxTotalLayers}
+            value={Math.min(zSliceLayer, maxTotalLayers)}
+            onChange={(e) => setZSliceLayer(Number(e.target.value))}
+            className="w-36"
+          />
+        </label>
       </div>
 
       {webglError ? (
@@ -269,18 +520,50 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           {webglError}
         </div>
       ) : (
-        <div className="relative rounded-lg border border-slate-800 overflow-hidden bg-slate-950">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDraggingFile(true);
+          }}
+          onDragLeave={() => setIsDraggingFile(false)}
+          onDrop={onDrop}
+          className={`relative rounded-lg border overflow-hidden bg-slate-950 transition ${
+            isDraggingFile ? "border-emerald-400" : "border-slate-800"
+          }`}
+        >
           <div ref={containerRef} className="w-full h-[65vh] min-h-[520px]" />
+
+          {!preview3d && !previewDataUrl && (
+            <div
+              onClick={() => fileInputRef.current?.click()}
+              className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/75 cursor-pointer text-center p-8"
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,.heic,.avif,.webp,.bmp,.tiff,.gif,.png,.jpg,.jpeg"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) onUploadFile(file);
+                  e.target.value = "";
+                }}
+              />
+              <Upload className="w-10 h-10 text-emerald-400 mb-3" />
+              <p className="text-sm font-semibold text-slate-100">Drop any image here or click to browse</p>
+              <p className="text-xs text-slate-400 mt-1">Supports JPG, PNG, WEBP, GIF, BMP, TIFF, AVIF, HEIC</p>
+            </div>
+          )}
+
           <div className="absolute bottom-3 left-3 bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 text-[11px] font-mono text-slate-300 space-y-0.5 pointer-events-none">
             <div>
-              Base: {preview3d.base_layers}L ({preview3d.snapped_base_mm.toFixed(2)} mm) ·{" "}
-              {preview3d.base_color_hex}
+              Size: {widthMm.toFixed(1)} × {heightMm.toFixed(1)} mm · Base: {baseLayers}L ({(baseLayers * lh).toFixed(2)} mm)
             </div>
             <div>
-              CMYK Stack: {preview3d.color_layers}L (
-              {(preview3d.snapped_total_mm - preview3d.snapped_base_mm).toFixed(2)} mm)
+              CMYK Stack: {colorStackLayers}L ({(colorStackLayers * lh).toFixed(2)} mm)
+              {borderEnabled && borderThicknessMm > 0 ? ` · Border: ${borderHeightMm.toFixed(1)} mm` : ""}
             </div>
-            <div>Drag to orbit · Scroll to zoom</div>
+            <div>Drag green corner pegs to resize · Drag scene to orbit · Scroll to zoom</div>
           </div>
         </div>
       )}

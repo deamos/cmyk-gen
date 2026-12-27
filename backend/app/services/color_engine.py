@@ -37,6 +37,7 @@ class SolvedLayerStack:
     active_slot_count: int
     border_enabled: bool = False
     border_thickness_mm: float = 0.0
+    border_height_mm: float = 0.0
     border_color_hex: str = "#FFFFFF"
     border_radius_mm: float = 0.0
     # True inside rounded-rect print footprint; shape (grid_h, grid_w)
@@ -258,6 +259,7 @@ def solve_cmyk_layers(
     border_hex = normalize_hex_color(params.border_color_hex)
     border_enabled = bool(params.border_enabled)
     border_thick = max(0.0, float(params.border_thickness_mm)) if border_enabled else 0.0
+    border_height = max(0.0, float(params.border_height_mm)) if border_enabled else 0.0
     border_rad = max(0.0, float(params.border_radius_mm)) if border_enabled else 0.0
 
     if border_enabled and (border_thick > 0 or border_rad > 0):
@@ -290,11 +292,10 @@ def solve_cmyk_layers(
             # Zero out ink layer counts on border cells (3MF exporter fills them with border filament)
             layer_counts[border_mask, :] = 0
 
-        # Zero out ink layer counts outside rounded outer footprint and tint preview corner background
+        # Zero out ink layer counts outside rounded outer footprint (don't paint fake dark slate corners)
         outside = ~footprint_mask
         if outside.any():
             layer_counts[outside, :] = 0
-            simulated_rgb[outside] = np.array([15, 23, 42], dtype=np.uint8)
 
     # Check if base filament merges with an active color channel (avoids duplicate AMS/extruder slot)
     base_merged_with: Optional[str] = None
@@ -344,8 +345,13 @@ def solve_cmyk_layers(
         )
 
     active_slot_count = len([e for e in estimates if e.volume_mm3 > 0])
+    border_layers_count = (
+        max(color_layers, int(round(border_height / max(0.04, lh))))
+        if (border_mask is not None and border_mask.any())
+        else 0
+    )
     if border_mask is not None and border_mask.any():
-        border_vol = int(border_mask.sum()) * color_layers * voxel_vol_mm3
+        border_vol = int(border_mask.sum()) * border_layers_count * voxel_vol_mm3
         border_grams = (border_vol * params.base_filament.density) / 1000.0
         matches_existing = any(
             normalize_hex_color(e.color_hex) == border_hex for e in estimates
@@ -357,7 +363,7 @@ def solve_cmyk_layers(
                 color_hex=border_hex,
                 volume_mm3=round(border_vol, 2),
                 grams=round(border_grams, 2),
-                layer_count=color_layers,
+                layer_count=border_layers_count,
             )
         )
         if not matches_existing:
@@ -372,9 +378,9 @@ def solve_cmyk_layers(
         layer_height_mm=lh,
         base_layers=base_layers,
         color_layers=color_layers,
-        total_layers=base_layers + color_layers,
+        total_layers=base_layers + max(color_layers, border_layers_count),
         snapped_base_mm=snapped_base_mm,
-        snapped_total_mm=snapped_total_mm,
+        snapped_total_mm=round((base_layers + max(color_layers, border_layers_count)) * lh, 4),
         base_filament=params.base_filament,
         base_merged_with=base_merged_with,
         color_channels=color_channels,
@@ -384,6 +390,7 @@ def solve_cmyk_layers(
         active_slot_count=active_slot_count,
         border_enabled=border_enabled,
         border_thickness_mm=border_thick,
+        border_height_mm=border_height,
         border_color_hex=border_hex,
         border_radius_mm=border_rad,
         footprint_mask=footprint_mask,

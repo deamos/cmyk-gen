@@ -12,6 +12,7 @@ interface PrintStackPanelProps {
   dither: boolean;
   borderEnabled: boolean;
   borderThicknessMm: number;
+  borderHeightMm: number;
   borderColorHex: string;
   borderRadiusMm: number;
   onChangeLayerHeight: (mm: number) => void;
@@ -20,6 +21,7 @@ interface PrintStackPanelProps {
   onChangeDither: (val: boolean) => void;
   onChangeBorderEnabled: (val: boolean) => void;
   onChangeBorderThickness: (mm: number) => void;
+  onChangeBorderHeight: (mm: number) => void;
   onChangeBorderColor: (hex: string) => void;
   onChangeBorderRadius: (mm: number) => void;
 }
@@ -35,6 +37,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   dither,
   borderEnabled,
   borderThicknessMm,
+  borderHeightMm,
   borderColorHex,
   borderRadiusMm,
   onChangeLayerHeight,
@@ -43,6 +46,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeDither,
   onChangeBorderEnabled,
   onChangeBorderThickness,
+  onChangeBorderHeight,
   onChangeBorderColor,
   onChangeBorderRadius,
 }) => {
@@ -319,6 +323,22 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
                 step="0.5"
                 value={borderThicknessMm}
                 onChange={(e) => onChangeBorderThickness(parseFloat(e.target.value))}
+                className="w-full"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-slate-400">Border Height</span>
+                <span className="font-mono tabular-nums text-slate-200">{borderHeightMm.toFixed(1)} mm</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="10"
+                step="0.2"
+                value={borderHeightMm}
+                onChange={(e) => onChangeBorderHeight(parseFloat(e.target.value))}
                 className="w-full"
               />
             </div>

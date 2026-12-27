@@ -67,8 +67,9 @@ export function App() {
   const [dither, setDither] = useState(true);
   const [borderEnabled, setBorderEnabled] = useState(false);
   const [borderThicknessMm, setBorderThicknessMm] = useState(2.0);
+  const [borderHeightMm, setBorderHeightMm] = useState(2.0);
   const [borderColorHex, setBorderColorHex] = useState("#FFFFFF");
-  const [borderRadiusMm, setBorderRadiusMm] = useState(2.0);
+  const [borderRadiusMm, setBorderRadiusMm] = useState(0.0);
 
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState(false);
@@ -110,6 +111,7 @@ export function App() {
       dither,
       border_enabled: borderEnabled,
       border_thickness_mm: borderThicknessMm,
+      border_height_mm: borderHeightMm,
       border_color_hex: borderColorHex,
       border_radius_mm: borderRadiusMm,
       filaments,
@@ -125,6 +127,7 @@ export function App() {
       dither,
       borderEnabled,
       borderThicknessMm,
+      borderHeightMm,
       borderColorHex,
       borderRadiusMm,
       filaments,
@@ -145,7 +148,7 @@ export function App() {
         setIsPreviewLoading(false);
         setErrorMsg(err instanceof Error ? err.message : "Preview failed");
       },
-      200
+      80
     );
   }
 
@@ -306,10 +309,12 @@ export function App() {
             onChangeDither={setDither}
             borderEnabled={borderEnabled}
             borderThicknessMm={borderThicknessMm}
+            borderHeightMm={borderHeightMm}
             borderColorHex={borderColorHex}
             borderRadiusMm={borderRadiusMm}
             onChangeBorderEnabled={setBorderEnabled}
             onChangeBorderThickness={setBorderThicknessMm}
+            onChangeBorderHeight={setBorderHeightMm}
             onChangeBorderColor={setBorderColorHex}
             onChangeBorderRadius={setBorderRadiusMm}
           />
@@ -355,6 +360,23 @@ export function App() {
               <PreviewCanvas3D
                 preview3d={preview?.preview_3d ?? null}
                 previewDataUrl={preview?.preview_data_url ?? null}
+                widthMm={widthMm}
+                heightMm={heightMm}
+                totalThicknessMm={totalThicknessMm}
+                baseThicknessMm={baseThicknessMm}
+                layerHeightMm={layerHeightMm}
+                baseColorHex={baseFilament.color_hex}
+                lockAspect={lockAspect}
+                borderEnabled={borderEnabled}
+                borderThicknessMm={borderThicknessMm}
+                borderHeightMm={borderHeightMm}
+                borderColorHex={borderColorHex}
+                borderRadiusMm={borderRadiusMm}
+                onResize={(w, h) => {
+                  setWidthMm(w);
+                  setHeightMm(h);
+                }}
+                onUploadFile={handleUploadFile}
               />
             )}
           </section>

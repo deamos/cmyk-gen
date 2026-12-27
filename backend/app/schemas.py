@@ -66,8 +66,9 @@ class PrintParameters(BaseModel):
     dither: bool = True
     border_enabled: bool = False
     border_thickness_mm: float = Field(default=2.0, ge=0.0, le=30.0)
+    border_height_mm: float = Field(default=2.0, ge=0.0, le=30.0)
     border_color_hex: str = "#FFFFFF"
-    border_radius_mm: float = Field(default=2.0, ge=0.0, le=50.0)
+    border_radius_mm: float = Field(default=0.0, ge=0.0, le=50.0)
     filaments: dict[str, FilamentChannel]
     base_filament: FilamentChannel
 

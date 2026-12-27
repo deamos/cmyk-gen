@@ -61,6 +61,7 @@ export interface PrintParameters {
   dither: boolean;
   border_enabled: boolean;
   border_thickness_mm: number;
+  border_height_mm: number;
   border_color_hex: string;
   border_radius_mm: number;
   filaments: Record<string, FilamentChannel>;
