@@ -10,6 +10,7 @@ interface PrintStackPanelProps {
   activeFilaments: Record<string, FilamentChannel>;
   spoolmanSpools: SpoolmanSpool[];
   dither: boolean;
+  maxColors: number;
   borderEnabled: boolean;
   borderThicknessMm: number;
   borderHeightMm: number;
@@ -19,6 +20,7 @@ interface PrintStackPanelProps {
   onChangeBaseThickness: (mm: number) => void;
   onChangeBaseFilament: (ch: FilamentChannel) => void;
   onChangeDither: (val: boolean) => void;
+  onChangeMaxColors: (count: number) => void;
   onChangeBorderEnabled: (val: boolean) => void;
   onChangeBorderThickness: (mm: number) => void;
   onChangeBorderHeight: (mm: number) => void;
@@ -35,6 +37,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   activeFilaments,
   spoolmanSpools,
   dither,
+  maxColors,
   borderEnabled,
   borderThicknessMm,
   borderHeightMm,
@@ -44,6 +47,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeBaseThickness,
   onChangeBaseFilament,
   onChangeDither,
+  onChangeMaxColors,
   onChangeBorderEnabled,
   onChangeBorderThickness,
   onChangeBorderHeight,
@@ -365,6 +369,38 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
             </div>
           </div>
         )}
+      </div>
+
+      <div className="space-y-2 pt-2.5 border-t border-slate-800">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-slate-300">Mixed Colors</span>
+          <span className="font-mono tabular-nums text-emerald-400">{maxColors} colors</span>
+        </div>
+        <input
+          type="range"
+          min="4"
+          max="48"
+          step="2"
+          value={maxColors}
+          onChange={(e) => onChangeMaxColors(Number(e.target.value))}
+          className="w-full"
+        />
+        <div className="flex flex-wrap gap-1">
+          {[8, 16, 24, 32, 48].map((n) => (
+            <button
+              key={n}
+              type="button"
+              onClick={() => onChangeMaxColors(n)}
+              className={`text-[11px] px-2 py-0.5 rounded border font-mono transition ${
+                maxColors === n
+                  ? "border-emerald-500 bg-emerald-500 text-slate-950 font-semibold"
+                  : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500"
+              }`}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
       </div>
 
       <label className="flex items-center gap-2 pt-2 border-t border-slate-800 text-xs text-slate-300 cursor-pointer select-none">

@@ -62,6 +62,7 @@ export interface PrintParameters {
   base_thickness_mm: number;
   pixel_size_mm: number;
   dither: boolean;
+  max_colors: number;
   border_enabled: boolean;
   border_thickness_mm: number;
   border_height_mm: number;
