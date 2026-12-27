@@ -55,7 +55,7 @@ async def get_settings():
 async def update_settings(payload: SettingsUpdate):
     clean_url = payload.spoolman_url.strip().rstrip("/") if payload.spoolman_url is not None else None
     url = await asyncio.to_thread(_write_settings_sync, clean_url)
-    _health_cache.pop(url, None)
+    _health_cache.clear()
     health = await _get_cached_spoolman_health(url, force_refresh=True)
     return SettingsOut(
         spoolman_url=url,

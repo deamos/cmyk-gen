@@ -6,7 +6,7 @@ Free, open-source, self-hosted web application that converts any standard image 
 
 - **Universal Image Upload:** Drag-and-drop or browse any common image format; RGBA transparency automatically composites over your chosen base color.
 - **Spoolman Integration & Standard Presets:**
-  - Connect to your **Spoolman** instance (server-side proxy matching `bambu-spoolbridge`) to read your real filament inventory and auto-match the best distinct CMYK+W/K set via CIE Lab color similarity.
+  - Connect to your **Spoolman** instance (server-side proxy) to read your real filament inventory and auto-match the best distinct CMYK+W/K set via CIE Lab color similarity.
   - Built-in presets for **Bambu Lab PLA Basic CMYK**, **Sunlu PLA+ / Meta CMYK**, **Polymaker PolyLite PLA CMYK**, and **eSUN PLA+ CMYK**.
 - **Interactive Resizing (X, Y, Z):** Drag any corner or edge handle directly on the 2D preview canvas, or enter exact millimeter (`mm`) or percentage (`%`) values with optional X/Y aspect locking.
 - **2D Split & 3D Layer-Stack Preview:** Compare Original vs. simulated ambient-lit CMYK print with a live split slider, then orbit the Three.js 3D preview and scrub layers with the Z-slice slider.

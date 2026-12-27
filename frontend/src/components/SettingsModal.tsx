@@ -58,8 +58,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         <p className="text-xs text-slate-400 leading-relaxed">
           Connections are proxied server-side via <code className="text-emerald-400">/api/spoolman/*</code>{" "}
-          (matching <code className="text-slate-300">bambu-spoolbridge</code>) so local HTTP Spoolman
-          servers work seamlessly from a hosted browser session.
+          so local HTTP Spoolman servers work seamlessly from a hosted browser session.
         </p>
 
         <form onSubmit={handleSave} className="space-y-3">
