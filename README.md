@@ -23,6 +23,16 @@ Open **http://localhost:8080**. To pre-configure Spoolman, uncomment `SPOOLMAN_U
 
 ## Local Development
 
+Run both the FastAPI backend (`:8080`, hot reload) and the Vite frontend (`:5173`, hot reload) with a single command:
+
+```bash
+./dev.sh
+```
+
+Open **http://localhost:5173** (`Ctrl+C` stops both servers cleanly).
+
+Or run them manually in separate terminals:
+
 ### Backend (Python 3.12+)
 ```bash
 python3 -m venv backend/.venv
