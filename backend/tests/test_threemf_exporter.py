@@ -186,3 +186,37 @@ def test_solid_border_with_rounded_corners_exports_manifold_3mf_and_side_texture
     for name, verts, tris in meshes:
         ok, msg = verify_mesh_manifold(verts, tris)
         assert ok, f"Bordered mesh {name} failed manifold check: {msg}"
+
+
+def test_3mf_includes_bambu_mixed_filament_metadata():
+    import json
+
+    # Olive green image -> mixes Yellow + Cyan + Black/White
+    img = Image.new("RGB", (12, 12), color=(85, 110, 72))
+    params = PrintParameters(
+        width_mm=12.0,
+        height_mm=12.0,
+        total_thickness_mm=0.96,
+        layer_height_mm=0.08,
+        base_thickness_mm=0.24,
+        pixel_size_mm=1.0,
+        dither=False,
+        filaments={
+            **_sample_filaments(),
+            "black": FilamentChannel(role="black", name="Bambu Black", color_hex="#1A1A1A", transmission_distance=0.6),
+        },
+        base_filament=FilamentChannel(role="white", name="Bambu Jade White", color_hex="#FFFFFF", transmission_distance=5.0),
+    )
+    archive = export_cmyk_3mf(solve_cmyk_layers(img, params), title="OliveMix")
+    with zipfile.ZipFile(io.BytesIO(archive)) as zf:
+        assert "Metadata/project_settings.config" in zf.namelist()
+        assert "Metadata/model_settings.config" in zf.namelist()
+        cfg = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+        assert "1" in cfg["filament_is_mixed"]
+        mixed_idx = cfg["filament_is_mixed"].index("1")
+        ratios = [float(x) for x in cfg["filament_mixed_sublayer_ratios"][mixed_idx].split(",")]
+        assert abs(sum(ratios) - 1.0) < 0.01
+        model_cfg = ET.fromstring(zf.read("Metadata/model_settings.config").decode("utf-8"))
+        parts = model_cfg.findall(".//part")
+        assert len(parts) >= 1
+        assert all(p.find("./metadata[@key='extruder']") is not None for p in parts)
