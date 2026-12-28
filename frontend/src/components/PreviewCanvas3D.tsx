@@ -220,14 +220,17 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     controls.enableDamping = true;
     controls.target.set(0, 0, 0);
 
-    // Three-point lighting tuned for matte-satin PLA filament inspection
-    scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x0f172a, 0.95));
+    // Three-point + underside fill lighting tuned for matte-satin PLA inspection from any angle
+    scene.add(new THREE.HemisphereLight(0xf1f5f9, 0x94a3b8, 0.95));
     const keyLight = new THREE.DirectionalLight(0xfffbeb, 0.9);
     keyLight.position.set(140, 220, 140);
     scene.add(keyLight);
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
     rimLight.position.set(-120, 90, -140);
     scene.add(rimLight);
+    const bottomFill = new THREE.DirectionalLight(0xf8fafc, 0.65);
+    bottomFill.position.set(0, -180, 60);
+    scene.add(bottomFill);
 
     const bedGroup = new THREE.Group();
     scene.add(bedGroup);
