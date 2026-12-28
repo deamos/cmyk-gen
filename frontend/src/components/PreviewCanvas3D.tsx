@@ -212,6 +212,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     renderer.setSize(init.w, init.h);
     renderer.setClearColor(0x0b1120, 1);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.localClippingEnabled = true;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
@@ -224,15 +225,16 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     controls.enableDamping = true;
     controls.target.set(0, 0, 0);
 
-    // Three-point + underside fill lighting tuned for matte-satin PLA inspection from any angle
-    scene.add(new THREE.HemisphereLight(0xf1f5f9, 0x94a3b8, 0.95));
-    const keyLight = new THREE.DirectionalLight(0xfffbeb, 0.9);
+    // Balanced PBR lighting (Three.js r155+ divides diffuse by PI, so these sum to ~0.98 on top faces
+    // to match the 2D 3MF simulation brightness accurately from any viewing angle!)
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 1.85));
+    const keyLight = new THREE.DirectionalLight(0xfffdf5, 1.65);
     keyLight.position.set(140, 220, 140);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    const rimLight = new THREE.DirectionalLight(0xe0f2fe, 0.7);
     rimLight.position.set(-120, 90, -140);
     scene.add(rimLight);
-    const bottomFill = new THREE.DirectionalLight(0xf8fafc, 0.65);
+    const bottomFill = new THREE.DirectionalLight(0xffffff, 1.1);
     bottomFill.position.set(0, -180, 60);
     scene.add(bottomFill);
 
@@ -380,6 +382,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       ctxObj.disposables.forEach((d) => d.dispose());
       ctxObj.bedDisposables.forEach((d) => d.dispose());
       renderer.dispose();
+      exactLoadedKeyRef.current = "";
       sceneCtxRef.current = null;
     };
   }, []);
@@ -478,7 +481,10 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       return;
     }
     // Already mounted in the current WebGL scene for these exact params — nothing to do!
-    if (exactLoadedKeyRef.current === paramsKey) {
+    if (
+      exactLoadedKeyRef.current === paramsKey &&
+      (sceneCtxRef.current?.exactMeshGroup.children.length ?? 0) > 0
+    ) {
       setExactStatus("ready");
       setExactLoadedKey(paramsKey);
       return;
