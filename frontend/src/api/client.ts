@@ -110,6 +110,21 @@ export async function resetProjectCrop(projectId: string): Promise<ProjectUpload
   return resp.json();
 }
 
+export async function fetch3mfBytes(
+  projectId: string,
+  params: PrintParameters,
+  signal?: AbortSignal
+): Promise<ArrayBuffer> {
+  const resp = await fetch(`/api/projects/${projectId}/export.3mf`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+    signal,
+  });
+  if (!resp.ok) throw new Error(await parseError(resp));
+  return resp.arrayBuffer();
+}
+
 export async function download3mf(
   projectId: string,
   params: PrintParameters,

@@ -1,0 +1,65 @@
+import * as THREE from "three";
+import { describe, expect, it, vi } from "vitest";
+import {
+  applyPlaMaterialsTo3mfGroup,
+  centerAndOrient3mfGroup,
+  disposeObject3D,
+} from "./threemfScene";
+
+describe("threemfScene", () => {
+  it("orients Z-up 3MF geometry to Y-up, centers X/Z at 0, and rests min Y on 0", () => {
+    const group = new THREE.Group();
+    // Box in Z-up 3MF space: X [0, 100], Y [0, 80], Z [0, 2]
+    const geo = new THREE.BoxGeometry(100, 80, 2);
+    geo.translate(50, 40, 1);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+    group.add(mesh);
+
+    const { size, minY } = centerAndOrient3mfGroup(group);
+    expect(minY).toBeCloseTo(0, 4);
+    expect(size.x).toBeCloseTo(100, 3);
+    expect(size.y).toBeCloseTo(2, 3);
+    expect(size.z).toBeCloseTo(80, 3);
+
+    const box = new THREE.Box3().setFromObject(group);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    expect(center.x).toBeCloseTo(0, 4);
+    expect(center.z).toBeCloseTo(0, 4);
+    expect(box.min.y).toBeCloseTo(0, 4);
+  });
+
+  it("converts mesh materials to double-sided PLA MeshStandardMaterial preserving color and clippingPlane", () => {
+    const group = new THREE.Group();
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(10, 10, 10),
+      new THREE.MeshBasicMaterial({ color: "#0086D6" })
+    );
+    group.add(mesh);
+    const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1.5);
+
+    const disposables = applyPlaMaterialsTo3mfGroup(group, { clippingPlane: plane });
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+
+    expect(mat).toBeInstanceOf(THREE.MeshStandardMaterial);
+    expect(mat.color.getHexString().toLowerCase()).toBe("0086d6");
+    expect(mat.side).toBe(THREE.DoubleSide);
+    expect(mat.clippingPlanes).toContain(plane);
+    expect(mat.roughness).toBeGreaterThanOrEqual(0.45);
+    expect(mat.roughness).toBeLessThanOrEqual(0.65);
+    expect(disposables.length).toBeGreaterThan(0);
+  });
+
+  it("disposes geometries and materials recursively", () => {
+    const group = new THREE.Group();
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial();
+    const geoSpy = vi.spyOn(geo, "dispose");
+    const matSpy = vi.spyOn(mat, "dispose");
+    group.add(new THREE.Mesh(geo, mat));
+
+    disposeObject3D(group);
+    expect(geoSpy).toHaveBeenCalledTimes(1);
+    expect(matSpy).toHaveBeenCalledTimes(1);
+  });
+});
