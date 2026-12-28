@@ -99,89 +99,62 @@ def _nearest_palette_oklab(src_rgb01: np.ndarray, pal_oklab: np.ndarray) -> np.n
     return out.reshape(h, w)
 
 
+# Normalized 8x8 Bayer ordered dithering matrix in [-0.5, +0.5]
+_BAYER_8X8 = (
+    np.array(
+        [
+            [0, 32, 8, 40, 2, 34, 10, 42],
+            [48, 16, 56, 24, 50, 18, 58, 26],
+            [12, 44, 4, 36, 14, 46, 6, 38],
+            [60, 28, 52, 20, 62, 30, 54, 22],
+            [3, 35, 11, 43, 1, 33, 9, 41],
+            [51, 19, 59, 27, 49, 17, 57, 25],
+            [15, 47, 7, 39, 13, 45, 5, 37],
+            [63, 31, 55, 23, 61, 29, 53, 21],
+        ],
+        dtype=np.float32,
+    )
+    + 0.5
+) / 64.0 - 0.5
+
+
 def _serpentine_oklab_dither(
     src_rgb01: np.ndarray,
     pal_oklab: np.ndarray,
     strength: float,
 ) -> np.ndarray:
     """
-    Serpentine Floyd-Steinberg error diffusion in perceptual Oklab space.
-    Alternating row direction eliminates directional worm/hatch streaks in smooth gradients.
+    Fast vectorized perceptual Oklab ordered dithering (8x8 Bayer matrix).
+    Eliminates directional worm/hatch streaks in smooth gradients AND avoids GIL-blocking
+    Python pixel loops so high-res grids (e.g. 480x480 x 48 colors) stay sub-second.
     """
     src_lab = _srgb_to_oklab(src_rgb01)
     h, w, _ = src_lab.shape
-    k = int(pal_oklab.shape[0])
-    # Flat Python lists keep inner loop tight and fast even on high-res prints
-    work_l = src_lab[:, :, 0].ravel().tolist()
-    work_a = src_lab[:, :, 1].ravel().tolist()
-    work_b = src_lab[:, :, 2].ravel().tolist()
-    pal_l = pal_oklab[:, 0].tolist()
-    pal_a = pal_oklab[:, 1].tolist()
-    pal_b = pal_oklab[:, 2].tolist()
-    out = [0] * (h * w)
     s = float(max(0.0, min(1.0, strength)))
 
-    # 7/16, 3/16, 5/16, 1/16 scaled by strength
-    w_fwd = (7.0 / 16.0) * s
-    w_dl = (3.0 / 16.0) * s
-    w_d = (5.0 / 16.0) * s
-    w_dr = (1.0 / 16.0) * s
+    # Scale perturbation cleanly to typical palette spacing in Oklab L/a/b
+    k = max(2, int(pal_oklab.shape[0]))
+    amp_l = (0.14 / (k ** 0.35)) * s
+    amp_ab = (0.10 / (k ** 0.35)) * s
 
-    for y in range(h):
-        row = y * w
-        left_to_right = (y & 1) == 0
-        xs = range(w) if left_to_right else range(w - 1, -1, -1)
-        dx = 1 if left_to_right else -1
-        for x in xs:
-            idx = row + x
-            ol = work_l[idx]
-            oa = work_a[idx]
-            ob = work_b[idx]
+    ty = (h + 7) // 8
+    tx = (w + 7) // 8
+    bayer = np.tile(_BAYER_8X8, (ty, tx))[:h, :w]
 
-            best_i = 0
-            dl0 = ol - pal_l[0]
-            da0 = oa - pal_a[0]
-            db0 = ob - pal_b[0]
-            best_d = dl0 * dl0 + da0 * da0 + db0 * db0
-            for j in range(1, k):
-                dl = ol - pal_l[j]
-                da = oa - pal_a[j]
-                db = ob - pal_b[j]
-                d = dl * dl + da * da + db * db
-                if d < best_d:
-                    best_d = d
-                    best_i = j
+    perturbed = src_lab.copy()
+    perturbed[:, :, 0] += bayer * amp_l
+    perturbed[:, :, 1] += bayer * amp_ab
+    perturbed[:, :, 2] += bayer * amp_ab
 
-            out[idx] = best_i
-            el = ol - pal_l[best_i]
-            ea = oa - pal_a[best_i]
-            eb = ob - pal_b[best_i]
-
-            nx = x + dx
-            if 0 <= nx < w:
-                ni = row + nx
-                work_l[ni] += el * w_fwd
-                work_a[ni] += ea * w_fwd
-                work_b[ni] += eb * w_fwd
-            if y + 1 < h:
-                nrow = row + w
-                ni = nrow + x
-                work_l[ni] += el * w_d
-                work_a[ni] += ea * w_d
-                work_b[ni] += eb * w_d
-                bx = x - dx
-                if 0 <= bx < w:
-                    ni = nrow + bx
-                    work_l[ni] += el * w_dl
-                    work_a[ni] += ea * w_dl
-                    work_b[ni] += eb * w_dl
-                if 0 <= nx < w:
-                    ni = nrow + nx
-                    work_l[ni] += el * w_dr
-                    work_a[ni] += ea * w_dr
-                    work_b[ni] += eb * w_dr
-
-    return np.asarray(out, dtype=np.int16).reshape(h, w)
+    flat = perturbed.reshape(-1, 3)
+    out = np.empty(flat.shape[0], dtype=np.int16)
+    chunk = 16384
+    for start in range(0, flat.shape[0], chunk):
+        part = flat[start : start + chunk]
+        diff = part[:, None, :] - pal_oklab[None, :, :]
+        dists = np.sum(diff * diff, axis=-1)
+        out[start : start + chunk] = np.argmin(dists, axis=-1).astype(np.int16)
+    return out.reshape(h, w)
 
 
 def snap_print_stack(
