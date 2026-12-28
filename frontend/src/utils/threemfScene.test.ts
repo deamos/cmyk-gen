@@ -80,21 +80,39 @@ describe("threemfScene", () => {
     expect(normals.getZ(0)).toBeCloseTo(1, 4);
   });
 
-  it("does not attach bumpMap without UVs on position-only geometries", () => {
+  it("generates planar side-wall UVs when bumpMap is passed so vertical walls show layer lines", () => {
     const group = new THREE.Group();
+    // Vertical wall triangle (normal along +Y in Z-up 3MF space) + flat top triangle (normal +Z)
     const geo = new THREE.BufferGeometry();
     geo.setAttribute(
       "position",
-      new THREE.Float32BufferAttribute([0, 0, 0, 10, 0, 0, 10, 10, 0], 3)
+      new THREE.Float32BufferAttribute(
+        [
+          0, 0, 0, 10, 0, 0, 10, 0, 2, // vertical wall
+          0, 0, 2, 10, 0, 2, 10, 10, 2, // flat top
+        ],
+        3
+      )
     );
     const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#F4EE2A" }));
     group.add(mesh);
     const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5);
     const fakeBump = new THREE.Texture();
 
-    applyPlaMaterialsTo3mfGroup(group, { clippingPlane: plane, bumpMap: fakeBump });
+    applyPlaMaterialsTo3mfGroup(group, {
+      clippingPlane: plane,
+      bumpMap: fakeBump,
+      layerHeightMm: 0.08,
+      wallHeightMm: 2,
+    });
     const mat = mesh.material as unknown as THREE.MeshStandardMaterial;
-    expect(mat.bumpMap).toBeNull();
+    const uvs = geo.getAttribute("uv");
+    expect(uvs).toBeDefined();
+    expect(mat.bumpMap).toBe(fakeBump);
+    // Vertical wall vertex at z=2 gets V=1.0; flat top vertex stays at (0, 0)
+    expect(uvs.getY(2)).toBeCloseTo(1.0, 4);
+    expect(uvs.getX(3)).toBeCloseTo(0, 4);
+    expect(uvs.getY(3)).toBeCloseTo(0, 4);
   });
 
   it("disposes geometries and materials recursively", () => {

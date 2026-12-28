@@ -3,6 +3,42 @@ import * as THREE from "three";
 export interface PlaMaterialOptions {
   clippingPlane: THREE.Plane;
   bumpMap?: THREE.Texture | null;
+  layerHeightMm?: number;
+  wallHeightMm?: number;
+}
+
+/**
+ * Generate planar UVs on Z-up 3MF geometries for horizontal FDM layer-line bump mapping:
+ * - Vertical walls (|nz| < 0.5): U = horizontal perimeter coord, V = z / wallHeightMm
+ * - Flat top/bottom faces (|nz| >= 0.5): (0, 0) so artwork stays razor smooth
+ */
+export function computeSideWallUvs(
+  geometry: THREE.BufferGeometry,
+  wallHeightMm: number
+): void {
+  const pos = geometry.getAttribute("position");
+  if (!pos) return;
+  if (!geometry.getAttribute("normal")) {
+    geometry.computeVertexNormals();
+  }
+  const norm = geometry.getAttribute("normal");
+  const uvs = new Float32Array(pos.count * 2);
+  const h = Math.max(0.04, wallHeightMm || 1);
+
+  for (let i = 0; i < pos.count; i++) {
+    const nz = Math.abs(norm.getZ(i));
+    if (nz < 0.5) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      uvs[i * 2] = (x + y) * 0.05;
+      uvs[i * 2 + 1] = z / h;
+    } else {
+      uvs[i * 2] = 0;
+      uvs[i * 2 + 1] = 0;
+    }
+  }
+  geometry.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
 }
 
 /**
@@ -108,6 +144,13 @@ export function applyPlaMaterialsTo3mfGroup(
     // which renders solid black under MeshStandardMaterial until normals are computed.
     if (obj.geometry instanceof THREE.BufferGeometry && !obj.geometry.getAttribute("normal")) {
       obj.geometry.computeVertexNormals();
+    }
+    if (
+      options.bumpMap &&
+      obj.geometry instanceof THREE.BufferGeometry &&
+      !obj.geometry.getAttribute("uv")
+    ) {
+      computeSideWallUvs(obj.geometry, options.wallHeightMm ?? 1);
     }
     const hasUvs =
       obj.geometry instanceof THREE.BufferGeometry && Boolean(obj.geometry.getAttribute("uv"));

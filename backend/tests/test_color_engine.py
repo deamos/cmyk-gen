@@ -4,6 +4,8 @@ from PIL import Image
 
 from backend.app.schemas import FilamentChannel, PrintParameters
 from backend.app.services.color_engine import (
+    _despeckle_index_map,
+    _srgb_to_oklab,
     build_3d_preview_grid,
     render_preview_png,
     snap_print_stack,
@@ -135,3 +137,47 @@ def test_filament_estimates_reflect_base_thickness_and_density():
     b1 = next(e for e in s1.filament_estimates if e.role == "base")
     b2 = next(e for e in s2.filament_estimates if e.role == "base")
     assert b2.grams == pytest.approx(b1.grams * 2.0, rel=1e-2)
+
+
+def test_edge_aware_despeckle_preserves_high_contrast_detail():
+    # White dot (index 0) on black field (index 1) must be preserved;
+    # near-identical gray dot (index 2) on black field (index 1) must be cleaned up.
+    pal_srgb = np.array([[1.0, 1.0, 1.0], [0.05, 0.05, 0.05], [0.08, 0.08, 0.08]], dtype=np.float32)
+    pal_oklab = _srgb_to_oklab(pal_srgb)
+
+    idx_hi = np.ones((5, 5), dtype=np.int16)
+    idx_hi[2, 2] = 0
+    out_hi = _despeckle_index_map(idx_hi, pal_oklab=pal_oklab, max_oklab_dist=0.14)
+    assert out_hi[2, 2] == 0
+
+    idx_lo = np.ones((5, 5), dtype=np.int16)
+    idx_lo[2, 2] = 2
+    out_lo = _despeckle_index_map(idx_lo, pal_oklab=pal_oklab, max_oklab_dist=0.14)
+    assert out_lo[2, 2] == 1
+
+
+def test_serpentine_oklab_dither_smooth_gradient_succeeds():
+    grad = np.zeros((32, 32, 3), dtype=np.uint8)
+    for x in range(32):
+        grad[:, x, 0] = int(200 + x)
+        grad[:, x, 1] = int(80 + x * 4)
+        grad[:, x, 2] = 20
+    img = Image.fromarray(grad, mode="RGB")
+    params = PrintParameters(
+        width_mm=16.0,
+        height_mm=16.0,
+        total_thickness_mm=1.20,
+        layer_height_mm=0.08,
+        base_thickness_mm=0.40,
+        pixel_size_mm=0.50,
+        dither=True,
+        dither_strength=0.9,
+        despeckle=True,
+        filaments=_sample_filaments(include_black=True),
+        base_filament=FilamentChannel(role="white", name="White", color_hex="#FFFFFF", transmission_distance=5.0),
+    )
+    stack = solve_cmyk_layers(img, params)
+    assert stack.simulated_rgb.shape == (32, 32, 3)
+    # Warm orange-amber gradient should stay warm (R > G > B on average)
+    assert stack.simulated_rgb[:, :, 0].mean() > stack.simulated_rgb[:, :, 1].mean()
+    assert stack.simulated_rgb[:, :, 1].mean() > stack.simulated_rgb[:, :, 2].mean()

@@ -435,6 +435,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           const matDisposables = applyPlaMaterialsTo3mfGroup(parsed, {
             clippingPlane: clipPlaneRef.current,
             bumpMap,
+            layerHeightMm: currentLh,
+            wallHeightMm: Math.max(currentLh, size.y),
           });
           ctx.exactDisposables.push(...matDisposables);
 
@@ -717,6 +719,25 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     sliceMm,
   ]);
 
+  const setCameraPreset = (preset: "top" | "iso" | "bottom" | "edge") => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    const { camera, controls } = ctx;
+    const span = Math.max(widthMm, heightMm, 80);
+    const totalH = maxTotalLayers * lh;
+    controls.target.set(0, totalH * 0.5, 0);
+    if (preset === "top") {
+      camera.position.set(0, span * 1.45, 0.01);
+    } else if (preset === "bottom") {
+      camera.position.set(0, -span * 1.45, 0.01);
+    } else if (preset === "edge") {
+      camera.position.set(0, totalH * 1.4, span * 0.95);
+    } else {
+      camera.position.set(0, span * 0.9, span * 1.15);
+    }
+    controls.update();
+  };
+
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDraggingFile(false);
@@ -756,6 +777,20 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+            {(["top", "iso", "bottom", "edge"] as const).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setCameraPreset(preset)}
+                className="px-2 py-0.5 rounded capitalize text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+                title={`Jump camera to ${preset} view`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
           <div className="inline-flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
             {(["auto", "preview", "exact"] as RenderMode[]).map((mode) => (
               <button

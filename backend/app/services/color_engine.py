@@ -68,6 +68,122 @@ def _linear_to_srgb(rgb: np.ndarray) -> np.ndarray:
     return np.where(clipped <= 0.0031308, clipped * 12.92, 1.055 * (clipped ** (1.0 / 2.4)) - 0.055).astype(np.float32)
 
 
+def _srgb_to_oklab(rgb01: np.ndarray) -> np.ndarray:
+    """Vectorized sRGB [0, 1] -> perceptual Oklab (L, a, b) conversion."""
+    lin = _srgb_to_linear(np.clip(rgb01, 0.0, 1.0))
+    r = lin[..., 0]
+    g = lin[..., 1]
+    b = lin[..., 2]
+    l = np.cbrt(np.maximum(0.0, 0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b))
+    m = np.cbrt(np.maximum(0.0, 0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b))
+    s = np.cbrt(np.maximum(0.0, 0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b))
+    L = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+    a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+    bb = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+    return np.stack([L, a, bb], axis=-1).astype(np.float32)
+
+
+def _nearest_palette_oklab(src_rgb01: np.ndarray, pal_oklab: np.ndarray) -> np.ndarray:
+    """Fast vectorized nearest-palette lookup in perceptual Oklab space."""
+    src_lab = _srgb_to_oklab(src_rgb01)
+    h, w, _ = src_lab.shape
+    flat = src_lab.reshape(-1, 3)
+    # Compute squared Euclidean distance in Oklab in chunks to cap peak memory
+    out = np.empty(flat.shape[0], dtype=np.int16)
+    chunk = 16384
+    for start in range(0, flat.shape[0], chunk):
+        part = flat[start : start + chunk]
+        diff = part[:, None, :] - pal_oklab[None, :, :]
+        dists = np.sum(diff * diff, axis=-1)
+        out[start : start + chunk] = np.argmin(dists, axis=-1).astype(np.int16)
+    return out.reshape(h, w)
+
+
+def _serpentine_oklab_dither(
+    src_rgb01: np.ndarray,
+    pal_oklab: np.ndarray,
+    strength: float,
+) -> np.ndarray:
+    """
+    Serpentine Floyd-Steinberg error diffusion in perceptual Oklab space.
+    Alternating row direction eliminates directional worm/hatch streaks in smooth gradients.
+    """
+    src_lab = _srgb_to_oklab(src_rgb01)
+    h, w, _ = src_lab.shape
+    k = int(pal_oklab.shape[0])
+    # Flat Python lists keep inner loop tight and fast even on high-res prints
+    work_l = src_lab[:, :, 0].ravel().tolist()
+    work_a = src_lab[:, :, 1].ravel().tolist()
+    work_b = src_lab[:, :, 2].ravel().tolist()
+    pal_l = pal_oklab[:, 0].tolist()
+    pal_a = pal_oklab[:, 1].tolist()
+    pal_b = pal_oklab[:, 2].tolist()
+    out = [0] * (h * w)
+    s = float(max(0.0, min(1.0, strength)))
+
+    # 7/16, 3/16, 5/16, 1/16 scaled by strength
+    w_fwd = (7.0 / 16.0) * s
+    w_dl = (3.0 / 16.0) * s
+    w_d = (5.0 / 16.0) * s
+    w_dr = (1.0 / 16.0) * s
+
+    for y in range(h):
+        row = y * w
+        left_to_right = (y & 1) == 0
+        xs = range(w) if left_to_right else range(w - 1, -1, -1)
+        dx = 1 if left_to_right else -1
+        for x in xs:
+            idx = row + x
+            ol = work_l[idx]
+            oa = work_a[idx]
+            ob = work_b[idx]
+
+            best_i = 0
+            dl0 = ol - pal_l[0]
+            da0 = oa - pal_a[0]
+            db0 = ob - pal_b[0]
+            best_d = dl0 * dl0 + da0 * da0 + db0 * db0
+            for j in range(1, k):
+                dl = ol - pal_l[j]
+                da = oa - pal_a[j]
+                db = ob - pal_b[j]
+                d = dl * dl + da * da + db * db
+                if d < best_d:
+                    best_d = d
+                    best_i = j
+
+            out[idx] = best_i
+            el = ol - pal_l[best_i]
+            ea = oa - pal_a[best_i]
+            eb = ob - pal_b[best_i]
+
+            nx = x + dx
+            if 0 <= nx < w:
+                ni = row + nx
+                work_l[ni] += el * w_fwd
+                work_a[ni] += ea * w_fwd
+                work_b[ni] += eb * w_fwd
+            if y + 1 < h:
+                nrow = row + w
+                ni = nrow + x
+                work_l[ni] += el * w_d
+                work_a[ni] += ea * w_d
+                work_b[ni] += eb * w_d
+                bx = x - dx
+                if 0 <= bx < w:
+                    ni = nrow + bx
+                    work_l[ni] += el * w_dl
+                    work_a[ni] += ea * w_dl
+                    work_b[ni] += eb * w_dl
+                if 0 <= nx < w:
+                    ni = nrow + nx
+                    work_l[ni] += el * w_dr
+                    work_a[ni] += ea * w_dr
+                    work_b[ni] += eb * w_dr
+
+    return np.asarray(out, dtype=np.int16).reshape(h, w)
+
+
 def snap_print_stack(
     total_thickness_mm: float,
     base_thickness_mm: float,
@@ -135,11 +251,15 @@ def _filaments_match(a: FilamentChannel, b: FilamentChannel) -> bool:
     )
 
 
-def _despeckle_index_map(idx_map: np.ndarray) -> np.ndarray:
+def _despeckle_index_map(
+    idx_map: np.ndarray,
+    pal_oklab: Optional[np.ndarray] = None,
+    max_oklab_dist: float = 0.14,
+) -> np.ndarray:
     """
-    Fast vectorized despeckle pass: any pixel with zero 4-connected neighbors sharing its color
-    (an isolated 1-pixel island that forces a separate loop/retraction/toolchange on every layer
-    in Bambu Studio) is replaced by its most frequent 4-connected neighbor color.
+    Edge-aware vectorized despeckle pass: any pixel with zero 4-connected neighbors sharing its
+    color is replaced by its most frequent 4-connected neighbor ONLY when perceptually close
+    (Oklab distance <= max_oklab_dist), preserving crisp high-contrast lettering and highlights.
     """
     h, w = idx_map.shape
     if h < 3 or w < 3:
@@ -155,12 +275,15 @@ def _despeckle_index_map(idx_map: np.ndarray) -> np.ndarray:
     if not isolated.any():
         return out
 
-    # Pick majority neighbor among (up, down, left, right)
     ys, xs = np.nonzero(isolated)
     for r, c in zip(ys.tolist(), xs.tolist()):
+        cur_id = int(core[r, c])
         vals = (int(up[r, c]), int(down[r, c]), int(left[r, c]), int(right[r, c]))
-        # Choose most common value; ties go to `up`/`left` naturally
         best = max(set(vals), key=vals.count)
+        if pal_oklab is not None:
+            dist = float(np.linalg.norm(pal_oklab[cur_id] - pal_oklab[best]))
+            if dist > max_oklab_dist:
+                continue
         out[r + 1, c + 1] = best
     return out
 
@@ -173,17 +296,27 @@ def _solve_cmykw_mix_weights(
     target_rgb01: np.ndarray,
     palette_srgb: np.ndarray,
     channel_roles: list[str],
+    channel_tds: Optional[list[float]] = None,
 ) -> tuple[np.ndarray, str, tuple[int, int, int]]:
     """
     Solve real filament mixing weights summing to 1.0 against the user's ACTUAL filament hex
-    colors in perceptual sRGB space (calibrated against Bambu Studio's real Mixed Filament
-    ground truth — far closer than linear-light RGB, which over-predicts White/Yellow brightness).
+    colors with perceptual luminance emphasis and optional transmission-distance (TD) weighting.
 
     Returns (weights, human-readable recipe label, predicted sRGB uint8 tuple).
     """
     num_ch = len(channel_roles)
     target_s = np.clip(target_rgb01.astype(np.float32), 0.0, 1.0)
     pal_s = np.clip(palette_srgb.astype(np.float32), 0.0, 1.0)  # (K, 3)
+
+    # Mild perceptual RGB channel weights so warm oranges/reds & green luminance match accurately
+    ch_w = np.array([1.15, 1.35, 1.0], dtype=np.float32)
+
+    # Gently boost more opaque filaments (lower TD) and dampen overly translucent ones during optimization
+    if channel_tds is not None and len(channel_tds) == num_ch:
+        td_arr = np.clip(np.asarray(channel_tds, dtype=np.float32), 0.4, 12.0)
+        td_reg = 0.004 * (td_arr / float(np.median(td_arr)))
+    else:
+        td_reg = np.zeros(num_ch, dtype=np.float32)
 
     def project_simplex(v: np.ndarray) -> np.ndarray:
         u = np.sort(v)[::-1]
@@ -194,22 +327,23 @@ def _solve_cmykw_mix_weights(
         theta = cssv[cond][-1] / float(rho)
         return np.maximum(v - theta, 0.0).astype(np.float32)
 
-    # Solve in sRGB with slight luminance-matching emphasis (matches real pigment scattering)
-    A = pal_s.T
+    A = pal_s.T * ch_w[:, None]
+    t_w = target_s * ch_w
     AtA = A.T @ A
-    At_t = A.T @ target_s
+    At_t = A.T @ t_w
     lip = float(np.linalg.norm(AtA, ord=2)) + 1e-6
     step = 1.0 / lip
 
     w = np.full(num_ch, 1.0 / float(num_ch), dtype=np.float32)
-    for _ in range(120):
-        grad = AtA @ w - At_t
+    for _ in range(140):
+        grad = (AtA @ w - At_t) + td_reg * w
         w = project_simplex(w - step * grad)
 
-    w = np.where(w >= 0.02, w, 0.0).astype(np.float32)
+    # Softer 1% pruning threshold keeps subtle warm/cool tints that 2% dropped
+    w = np.where(w >= 0.01, w, 0.0).astype(np.float32)
     total = float(w.sum())
     if total <= 1e-5:
-        dists = np.sum((pal_s - target_s[None, :]) ** 2, axis=-1)
+        dists = np.sum((pal_s - target_s[None, :]) ** 2 * (ch_w[None, :] ** 2), axis=-1)
         w = np.zeros(num_ch, dtype=np.float32)
         w[int(np.argmin(dists))] = 1.0
     else:
@@ -265,11 +399,12 @@ def solve_cmyk_layers(
     if black_ch is not None:
         color_channels.append(black_ch)
     channel_roles = [ch.role for ch in color_channels]
+    channel_tds = [float(ch.transmission_distance or 3.0) for ch in color_channels]
     palette_srgb = np.stack([_hex_to_rgb01(ch.color_hex) for ch in color_channels], axis=0)
 
     # Quantize to a clean, smooth mixed-color palette (default 16, configurable 4..64).
-    # FASTOCTREE preserves minority vibrant hues and deep blacks better than MEDIANCUT on photos.
-    # Pillow ignores dither=FLOYDSTEINBERG during palette creation unless applied in a second pass.
+    # Extract candidate colors with FASTOCTREE, solve each recipe against actual CMYKW filaments
+    # (with perceptual + TD weighting), then map pixels using perceptual Oklab serpentine dithering!
     src_pil = Image.fromarray(rgb_u8, mode="RGB")
     if params.auto_contrast:
         src_pil = ImageOps.autocontrast(src_pil, cutoff=0.5)
@@ -277,41 +412,46 @@ def solve_cmyk_layers(
         src_pil = ImageEnhance.Color(src_pil).enhance(float(params.saturation))
     target_colors = max(4, min(64, int(params.max_colors)))
     pal_img = src_pil.quantize(colors=target_colors, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-    strength = max(0.0, min(1.0, float(params.dither_strength))) if params.dither else 0.0
-    if strength > 0.01:
-        # Blending toward the flat quantized image scales Floyd-Steinberg grain smoothly 0%..100%
-        dither_input = src_pil if strength >= 0.99 else Image.blend(pal_img.convert("RGB"), src_pil, strength)
-        q_pil = dither_input.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
-    else:
-        q_pil = pal_img
-    q_idx_raw = np.asarray(q_pil, dtype=np.int16)
-    raw_pal = q_pil.getpalette() or []
+    q_idx_seed = np.asarray(pal_img, dtype=np.int16)
+    raw_pal = pal_img.getpalette() or []
+    unique_ids = np.unique(q_idx_seed)
 
-    unique_ids = np.unique(q_idx_raw)
     mixed_palette: list[tuple[str, str]] = []
     mixed_weights: list[np.ndarray] = []
-    remap: dict[int, int] = {}
+    pal_pred_srgb: list[np.ndarray] = []
+    seen_hex: dict[str, int] = {}
 
     for uid in unique_ids.tolist():
         r_u8 = int(raw_pal[uid * 3])
         g_u8 = int(raw_pal[uid * 3 + 1])
         b_u8 = int(raw_pal[uid * 3 + 2])
         rgb01 = np.array([r_u8 / 255.0, g_u8 / 255.0, b_u8 / 255.0], dtype=np.float32)
-        wts, recipe, pred_rgb = _solve_cmykw_mix_weights(rgb01, palette_srgb, channel_roles)
-        # Use predicted mixed hex so CMYK-Gen's preview closely matches Bambu Studio's real render
+        wts, recipe, pred_rgb = _solve_cmykw_mix_weights(
+            rgb01, palette_srgb, channel_roles, channel_tds=channel_tds
+        )
         hex_col = _rgb_to_hex(pred_rgb)
-        remap[uid] = len(mixed_palette)
+        if hex_col in seen_hex:
+            continue
+        seen_hex[hex_col] = len(mixed_palette)
         mixed_palette.append((f"Mix {hex_col} ({recipe})", hex_col))
         mixed_weights.append(wts)
+        pal_pred_srgb.append(
+            np.array([pred_rgb[0] / 255.0, pred_rgb[1] / 255.0, pred_rgb[2] / 255.0], dtype=np.float32)
+        )
 
-    # Remap pixel indices to compact 0..M-1
-    mixed_index_map = np.zeros_like(q_idx_raw)
-    for old_id, new_id in remap.items():
-        mixed_index_map[q_idx_raw == old_id] = new_id
+    pal_pred_arr = np.stack(pal_pred_srgb, axis=0)
+    pal_oklab = _srgb_to_oklab(pal_pred_arr)
+    src_rgb01 = np.asarray(src_pil, dtype=np.float32) / 255.0
 
-    # Clean up isolated 1-pixel islands for dramatically faster slicing & cleaner prints
+    strength = max(0.0, min(1.0, float(params.dither_strength))) if params.dither else 0.0
+    if strength > 0.01:
+        mixed_index_map = _serpentine_oklab_dither(src_rgb01, pal_oklab, strength)
+    else:
+        mixed_index_map = _nearest_palette_oklab(src_rgb01, pal_oklab)
+
+    # Clean up isolated 1-pixel islands only when perceptually close to neighbors (preserves text/edges)
     if params.despeckle:
-        mixed_index_map = _despeckle_index_map(mixed_index_map)
+        mixed_index_map = _despeckle_index_map(mixed_index_map, pal_oklab=pal_oklab, max_oklab_dist=0.14)
 
     # Reconstruct crisp simulated RGB directly from quantized palette
     pal_rgb_u8 = np.array(
