@@ -50,6 +50,46 @@ describe("threemfScene", () => {
     expect(disposables.length).toBeGreaterThan(0);
   });
 
+  it("computes normals on position-only ThreeMFLoader geometries so they are not black", () => {
+    const group = new THREE.Group();
+    // Mirror ThreeMFLoader output: non-indexed BufferGeometry with ONLY 'position'
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(
+        [0, 0, 0, 10, 0, 0, 10, 10, 0],
+        3
+      )
+    );
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#EC008C" }));
+    group.add(mesh);
+    const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5);
+
+    applyPlaMaterialsTo3mfGroup(group, { clippingPlane: plane });
+    const normals = geo.getAttribute("normal");
+    expect(normals).toBeDefined();
+    expect(normals.count).toBe(3);
+    // Outward normal of CCW triangle in XY plane is (0, 0, 1)
+    expect(normals.getZ(0)).toBeCloseTo(1, 4);
+  });
+
+  it("does not attach bumpMap without UVs on position-only geometries", () => {
+    const group = new THREE.Group();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute([0, 0, 0, 10, 0, 0, 10, 10, 0], 3)
+    );
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: "#F4EE2A" }));
+    group.add(mesh);
+    const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 5);
+    const fakeBump = new THREE.Texture();
+
+    applyPlaMaterialsTo3mfGroup(group, { clippingPlane: plane, bumpMap: fakeBump });
+    const mat = mesh.material as unknown as THREE.MeshStandardMaterial;
+    expect(mat.bumpMap).toBeNull();
+  });
+
   it("disposes geometries and materials recursively", () => {
     const group = new THREE.Group();
     const geo = new THREE.BoxGeometry(1, 1, 1);

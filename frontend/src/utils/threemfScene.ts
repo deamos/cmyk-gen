@@ -93,6 +93,13 @@ export function applyPlaMaterialsTo3mfGroup(
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    // ThreeMFLoader builds non-indexed geometries with only `position` (no `normal` or `uv`),
+    // which renders solid black under MeshStandardMaterial until normals are computed.
+    if (obj.geometry instanceof THREE.BufferGeometry && !obj.geometry.getAttribute("normal")) {
+      obj.geometry.computeVertexNormals();
+    }
+    const hasUvs =
+      obj.geometry instanceof THREE.BufferGeometry && Boolean(obj.geometry.getAttribute("uv"));
     const orig = obj.material;
     const makeMat = (m: THREE.Material | undefined) => {
       const mat = new THREE.MeshStandardMaterial({
@@ -102,7 +109,7 @@ export function applyPlaMaterialsTo3mfGroup(
         side: THREE.DoubleSide,
         clippingPlanes: [options.clippingPlane],
       });
-      if (options.bumpMap) {
+      if (options.bumpMap && hasUvs) {
         mat.bumpMap = options.bumpMap;
         mat.bumpScale = 0.018;
       }
