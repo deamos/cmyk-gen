@@ -413,6 +413,8 @@ export function App() {
                 heightMm={heightMm}
                 lockAspect={lockAspect}
                 layerHeightMm={layerHeightMm}
+                buildVolumeX={settings?.build_volume_x ?? 200}
+                buildVolumeY={settings?.build_volume_y ?? 200}
                 onUploadFile={handleUploadFile}
                 onResize={(w, h) => {
                   setWidthMm(w);

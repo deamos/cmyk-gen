@@ -10,6 +10,8 @@ interface PreviewCanvas2DProps {
   heightMm: number;
   lockAspect: boolean;
   layerHeightMm: number;
+  buildVolumeX: number;
+  buildVolumeY: number;
   onUploadFile: (file: File) => void;
   onResize: (widthMm: number, heightMm: number) => void;
   onApplyCrop: (crop: { x: number; y: number; w: number; h: number }) => void;
@@ -35,6 +37,8 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
   heightMm,
   lockAspect,
   layerHeightMm,
+  buildVolumeX,
+  buildVolumeY,
   onUploadFile,
   onResize,
   onApplyCrop,
@@ -64,12 +68,20 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
     frameH: number;
   } | null>(null);
 
-  // Compute display frame size scaled proportionally to use the larger preview stage cleanly
-  const maxStageW = 920;
-  const maxStageH = 560;
-  const pxPerMm = Math.min(maxStageW / Math.max(widthMm, 60), maxStageH / Math.max(heightMm, 60), 4.8);
-  const frameW = Math.max(160, Math.min(maxStageW, widthMm * pxPerMm));
-  const frameH = Math.max(120, Math.min(maxStageH, heightMm * pxPerMm));
+  // Scale proportionally against a FIXED build-plate reference so dragging resize handles
+  // visibly grows and shrinks the print relative to the printer bed!
+  const bedX = Math.max(100, buildVolumeX || 200);
+  const bedY = Math.max(100, buildVolumeY || 200);
+  const maxStageW = 860;
+  const maxStageH = 540;
+  const refW = Math.max(bedX, widthMm);
+  const refH = Math.max(bedY, heightMm);
+  const pxPerMm = Math.min(maxStageW / refW, maxStageH / refH);
+  const bedFrameW = bedX * pxPerMm;
+  const bedFrameH = bedY * pxPerMm;
+  const frameW = Math.max(36, widthMm * pxPerMm);
+  const frameH = Math.max(36, heightMm * pxPerMm);
+  const exceedsBed = widthMm > bedX + 0.05 || heightMm > bedY + 0.05;
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -202,15 +214,32 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
         }`}
       >
         <div
-          className="relative border-2 border-emerald-400 shadow-2xl"
-          style={{ width: `${frameW}px`, height: `${frameH}px` }}
+          className="relative flex items-center justify-center border border-dashed border-slate-600/70 rounded-sm bg-slate-950/20"
+          style={{ width: `${bedFrameW}px`, height: `${bedFrameH}px` }}
         >
-          <div className="absolute -top-6 left-1/2 -translate-x-1/2 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 whitespace-nowrap">
-            {widthMm.toFixed(1)} mm
-          </div>
-          <div className="absolute top-1/2 -left-16 -translate-y-1/2 -rotate-90 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 whitespace-nowrap">
-            {heightMm.toFixed(1)} mm
-          </div>
+          <span className="absolute -bottom-5 right-0 text-[10px] font-mono text-slate-500 whitespace-nowrap pointer-events-none">
+            Build Plate: {bedX} × {bedY} mm
+          </span>
+          <div
+            className={`relative border-2 shadow-2xl shrink-0 ${
+              exceedsBed ? "border-amber-400" : "border-emerald-400"
+            }`}
+            style={{ width: `${frameW}px`, height: `${frameH}px` }}
+          >
+            <div
+              className={`absolute -top-6 left-1/2 -translate-x-1/2 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-slate-900 border whitespace-nowrap ${
+                exceedsBed ? "border-amber-400 text-amber-300" : "border-slate-700 text-slate-100"
+              }`}
+            >
+              {widthMm.toFixed(1)} mm{exceedsBed ? " (!)" : ""}
+            </div>
+            <div
+              className={`absolute top-1/2 -left-16 -translate-y-1/2 -rotate-90 text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-slate-900 border whitespace-nowrap ${
+                exceedsBed ? "border-amber-400 text-amber-300" : "border-slate-700 text-slate-100"
+              }`}
+            >
+              {heightMm.toFixed(1)} mm
+            </div>
 
           {cropMode ? (
             <>
@@ -366,6 +395,7 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
               ))}
             </>
           )}
+          </div>
         </div>
       </div>
     </div>
