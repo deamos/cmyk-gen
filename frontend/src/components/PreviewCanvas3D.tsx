@@ -1,11 +1,25 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { Upload } from "lucide-react";
-import type { Preview3DGrid } from "../types/cmyk";
+import { fetch3mfBytes } from "../api/client";
+import type { Preview3DGrid, PrintParameters } from "../types/cmyk";
+import { DebouncedPreviewController } from "../utils/previewSync";
 import { applyCornerDragDelta, type ResizeHandle } from "../utils/sizing";
+import {
+  applyPlaMaterialsTo3mfGroup,
+  centerAndOrient3mfGroup,
+  createLayerLineBumpTexture,
+  disposeObject3D,
+} from "../utils/threemfScene";
+
+type RenderMode = "auto" | "preview" | "exact";
+type ExactStatus = "idle" | "loading" | "ready" | "error";
 
 interface PreviewCanvas3DProps {
+  projectId: string | null;
+  params: PrintParameters | null;
   preview3d: Preview3DGrid | null;
   previewDataUrl: string | null;
   widthMm: number;
@@ -85,6 +99,8 @@ const CORNER_DEFS: Array<{ id: ResizeHandle; sx: number; sz: number }> = [
 ];
 
 export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
+  projectId,
+  params,
   preview3d,
   previewDataUrl,
   widthMm,
@@ -110,6 +126,9 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   const [zSliceLayer, setZSliceLayer] = useState<number>(30);
   const [webglError, setWebglError] = useState<string>("");
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [renderMode, setRenderMode] = useState<RenderMode>("auto");
+  const [exactStatus, setExactStatus] = useState<ExactStatus>("idle");
+  const [exactLoadedKey, setExactLoadedKey] = useState<string>("");
 
   const lh = Math.max(0.04, layerHeightMm || 0.08);
   const baseLayers = Math.max(0, Math.round(baseThicknessMm / lh));
@@ -119,27 +138,43 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       ? Math.max(colorStackLayers, Math.round(borderHeightMm / lh))
       : colorStackLayers;
   const maxTotalLayers = baseLayers + borderLayers;
+  const sliceMm = Math.min(maxTotalLayers * lh, zSliceLayer * lh);
 
   useEffect(() => {
     setZSliceLayer(maxTotalLayers);
   }, [maxTotalLayers]);
+
+  const paramsKey = useMemo(() => {
+    if (!projectId || !params) return "";
+    return `${projectId}:${JSON.stringify(params)}`;
+  }, [projectId, params]);
+
+  const latestKeyRef = useRef<string>(paramsKey);
+  latestKeyRef.current = paramsKey;
+
+  const lhRef = useRef<number>(lh);
+  lhRef.current = lh;
+
+  const clipPlaneRef = useRef<THREE.Plane>(new THREE.Plane(new THREE.Vector3(0, -1, 0), maxTotalLayers * lh));
 
   // Keep latest callbacks/props in refs so persistent pointer handlers never go stale
   const resizeRef = useRef({ widthMm, heightMm, lockAspect, onResize });
   resizeRef.current = { widthMm, heightMm, lockAspect, onResize };
 
   // Persistent Three.js scene objects (created once, updated instantaneously on prop changes!)
-    const sceneCtxRef = useRef<{
+  const sceneCtxRef = useRef<{
     renderer: THREE.WebGLRenderer;
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
     controls: OrbitControls;
-    modelGroup: THREE.Group;
+    previewGroup: THREE.Group;
+    exactMeshGroup: THREE.Group;
     bedGroup: THREE.Group;
     handleMeshes: THREE.Mesh[];
     loader: THREE.TextureLoader;
     disposables: Array<{ dispose: () => void }>;
     bedDisposables: Array<{ dispose: () => void }>;
+    exactDisposables: Array<{ dispose: () => void }>;
     textures: THREE.Texture[];
   } | null>(null);
 
@@ -168,6 +203,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     renderer.setSize(init.w, init.h);
     renderer.setClearColor(0x0b1120, 1);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.localClippingEnabled = true;
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
@@ -179,16 +215,24 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     controls.enableDamping = true;
     controls.target.set(0, 0, 0);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 0.65);
+    // Three-point lighting tuned for matte-satin PLA filament inspection
+    scene.add(new THREE.HemisphereLight(0xe2e8f0, 0x0f172a, 0.95));
+    const keyLight = new THREE.DirectionalLight(0xfffbeb, 0.9);
     keyLight.position.set(140, 220, 140);
     scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    rimLight.position.set(-120, 90, -140);
+    scene.add(rimLight);
 
     const bedGroup = new THREE.Group();
     scene.add(bedGroup);
 
-    const modelGroup = new THREE.Group();
-    scene.add(modelGroup);
+    const previewGroup = new THREE.Group();
+    scene.add(previewGroup);
+
+    const exactMeshGroup = new THREE.Group();
+    exactMeshGroup.visible = false;
+    scene.add(exactMeshGroup);
 
     // 4 interactive draggable corner pegs for resizing X/Y directly in 3D
     const handleGeo = new THREE.CylinderGeometry(3.2, 3.2, 2.2, 20);
@@ -205,12 +249,14 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       scene,
       camera,
       controls,
-      modelGroup,
+      previewGroup,
+      exactMeshGroup,
       bedGroup,
       handleMeshes,
       loader: new THREE.TextureLoader(),
       disposables: [] as Array<{ dispose: () => void }>,
       bedDisposables: [] as Array<{ dispose: () => void }>,
+      exactDisposables: [] as Array<{ dispose: () => void }>,
       textures: [] as THREE.Texture[],
     };
     sceneCtxRef.current = ctxObj;
@@ -316,6 +362,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       handleMat.dispose();
       cachedTopTexRef.current?.tex.dispose();
       cachedTopTexRef.current = null;
+      disposeObject3D(ctxObj.exactMeshGroup);
+      ctxObj.exactDisposables.forEach((d) => d.dispose());
       ctxObj.textures.forEach((t) => t.dispose());
       ctxObj.disposables.forEach((d) => d.dispose());
       ctxObj.bedDisposables.forEach((d) => d.dispose());
@@ -323,6 +371,99 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       sceneCtxRef.current = null;
     };
   }, []);
+
+  // Keep Z-slice clipping plane synced immediately (no refetch needed!)
+  useEffect(() => {
+    clipPlaneRef.current.constant = sliceMm;
+  }, [sliceMm]);
+
+  // Debounced exact 3MF fetch & parse
+  const exactControllerRef = useRef<DebouncedPreviewController<
+    { projectId: string; params: PrintParameters; key: string },
+    { key: string; buffer: ArrayBuffer }
+  > | null>(null);
+
+  if (!exactControllerRef.current) {
+    exactControllerRef.current = new DebouncedPreviewController(
+      async ({ projectId: pid, params: p, key }, signal) => {
+        const buffer = await fetch3mfBytes(pid, p, signal);
+        return { key, buffer };
+      },
+      ({ key, buffer }) => {
+        if (key !== latestKeyRef.current) return;
+        const ctx = sceneCtxRef.current;
+        if (!ctx) return;
+
+        try {
+          const parsed = new ThreeMFLoader().parse(buffer);
+          let meshCount = 0;
+          parsed.traverse((o) => {
+            if (o instanceof THREE.Mesh) meshCount += 1;
+          });
+          if (meshCount === 0) {
+            setExactStatus("error");
+            return;
+          }
+
+          // Clear previous exact mesh cleanly
+          while (ctx.exactMeshGroup.children.length > 0) {
+            const child = ctx.exactMeshGroup.children[0];
+            ctx.exactMeshGroup.remove(child);
+            disposeObject3D(child);
+          }
+          ctx.exactDisposables.forEach((d) => d.dispose());
+          ctx.exactDisposables = [];
+
+          const { size } = centerAndOrient3mfGroup(parsed);
+          const currentLh = lhRef.current;
+          const bumpMap = createLayerLineBumpTexture(currentLh, Math.max(currentLh, size.y));
+          if (bumpMap) ctx.exactDisposables.push(bumpMap);
+          const matDisposables = applyPlaMaterialsTo3mfGroup(parsed, {
+            clippingPlane: clipPlaneRef.current,
+            bumpMap,
+          });
+          ctx.exactDisposables.push(...matDisposables);
+
+          ctx.exactMeshGroup.add(parsed);
+          setExactLoadedKey(key);
+          setExactStatus("ready");
+        } catch {
+          setExactStatus("error");
+        }
+      },
+      () => {
+        setExactStatus("error");
+      },
+      500
+    );
+  }
+
+  useEffect(() => {
+    if (!projectId || !params || !paramsKey || renderMode === "preview") {
+      exactControllerRef.current?.cancel();
+      if (!projectId || !params) {
+        setExactStatus("idle");
+        setExactLoadedKey("");
+      }
+      return;
+    }
+    setExactStatus("loading");
+    exactControllerRef.current?.schedule({ projectId, params, key: paramsKey });
+  }, [projectId, params, paramsKey, renderMode]);
+
+  useEffect(() => () => exactControllerRef.current?.cancel(), []);
+
+  // Control which group is visible (zero blank frame while exact 3MF builds!)
+  const hasFreshExact = exactStatus === "ready" && exactLoadedKey === paramsKey && paramsKey !== "";
+  const showingExact =
+    renderMode === "exact" ? hasFreshExact : renderMode === "auto" && hasFreshExact;
+
+  useEffect(() => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    ctx.exactMeshGroup.visible = showingExact;
+    ctx.previewGroup.visible = !showingExact;
+  }, [showingExact]);
 
   // Update workspace build plate rectangle whenever build volume settings change
   useEffect(() => {
@@ -353,14 +494,14 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     ctx.bedDisposables.push(grid.geometry as THREE.BufferGeometry, borderGeo, borderMat);
   }, [buildVolumeX, buildVolumeY, buildVolumeZ]);
 
-  // Update model geometry & materials instantaneously on any prop change (no renderer teardown!)
+  // Update lit fast-preview geometry & materials instantaneously on any prop change
   useEffect(() => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return;
 
-    const { modelGroup, handleMeshes, renderer, loader } = ctx;
-    while (modelGroup.children.length > 0) {
-      modelGroup.remove(modelGroup.children[0]);
+    const { previewGroup, handleMeshes, renderer, loader } = ctx;
+    while (previewGroup.children.length > 0) {
+      previewGroup.remove(previewGroup.children[0]);
     }
     ctx.disposables.forEach((d) => d.dispose());
     ctx.disposables = [];
@@ -368,58 +509,75 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     ctx.textures = [];
 
     const effectiveRadius = borderEnabled ? Math.max(0, borderRadiusMm) : 0;
-    const effectiveBorderThick = borderEnabled ? Math.max(0, borderThicknessMm) : 0;
-    // Outer footprint expands outward around the image so adding a border NEVER shrinks the image!
-    const outerW = widthMm + 2 * effectiveBorderThick;
-    const outerH = heightMm + 2 * effectiveBorderThick;
+    const effectiveBorderThick = borderEnabled
+      ? Math.max(0, Math.min(borderThicknessMm, widthMm * 0.45, heightMm * 0.45))
+      : 0;
 
-    // Position the 4 interactive corner resize handles around the outer model footprint
-    const hw = outerW / 2;
-    const hh = outerH / 2;
+    // Position the 4 interactive corner resize handles around widthMm x heightMm
+    // (aligned with the real 3MF footprint!)
+    const hw = widthMm / 2;
+    const hh = heightMm / 2;
     CORNER_DEFS.forEach((def, idx) => {
       handleMeshes[idx].position.set(def.sx * (hw + 2.5), 1.1, def.sz * (hh + 2.5));
       handleMeshes[idx].visible = Boolean(previewDataUrl || preview3d);
     });
 
-    const sliceMm = Math.min(maxTotalLayers * lh, zSliceLayer * lh);
     const snappedBaseMm = baseLayers * lh;
     const visibleBaseMm = Math.min(snappedBaseMm, sliceMm);
-    const visibleColorMm = Math.max(0, Math.min(colorStackLayers * lh, sliceMm - visibleBaseMm));
-    // Border starts flush on the build plate (y = 0) and is completely INDEPENDENT of base thickness!
-    const visibleBorderH = borderEnabled && effectiveBorderThick > 0.05
-      ? Math.max(0, Math.min(borderHeightMm, sliceMm))
-      : 0;
+    // Color stack only appears once Z-slice rises above the solid base slab!
+    const visibleColorMm =
+      sliceMm > snappedBaseMm
+        ? Math.max(0, Math.min(colorStackLayers * lh, sliceMm - snappedBaseMm))
+        : 0;
+    // Border aligned with threemf_exporter.py: inside widthMm x heightMm, starting at snappedBaseMm
+    const innerW = Math.max(0.2, widthMm - 2 * effectiveBorderThick);
+    const innerH = Math.max(0.2, heightMm - 2 * effectiveBorderThick);
+    const maxBorderTopMm = maxTotalLayers * lh;
+    const visibleBorderH =
+      borderEnabled && effectiveBorderThick > 0.05 && sliceMm > snappedBaseMm
+        ? Math.max(0, Math.min(maxBorderTopMm, sliceMm) - snappedBaseMm)
+        : 0;
 
-    // 1. Base Slab strictly under the image footprint (widthMm x heightMm, y = 0 .. visibleBaseMm)
+    const wallBump = createLayerLineBumpTexture(lh, Math.max(lh, maxBorderTopMm));
+    if (wallBump) ctx.textures.push(wallBump);
+
+    // 1. Base Slab (widthMm x heightMm, rounded outer corners when enabled, y = 0 .. visibleBaseMm)
     if (visibleBaseMm > 0.005) {
-      const baseShape = makeRoundedRectShape(widthMm, heightMm, 0);
+      const baseShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
       const baseGeo = new THREE.ExtrudeGeometry(baseShape, {
         depth: visibleBaseMm,
         bevelEnabled: false,
-        curveSegments: 1,
+        curveSegments: effectiveRadius > 0.01 ? 16 : 1,
       });
       baseGeo.rotateX(-Math.PI / 2);
       const baseMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(baseColorHex),
-        roughness: 0.72,
-        metalness: 0.05,
+        roughness: 0.56,
+        metalness: 0.04,
+        bumpMap: wallBump ?? undefined,
+        bumpScale: wallBump ? 0.016 : 0,
       });
-      modelGroup.add(new THREE.Mesh(baseGeo, baseMat));
+      previewGroup.add(new THREE.Mesh(baseGeo, baseMat));
 
       const baseEdges = new THREE.EdgesGeometry(baseGeo, 25);
-      const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.65 });
-      modelGroup.add(new THREE.LineSegments(baseEdges, baseEdgeMat));
+      const baseEdgeMat = new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.5 });
+      previewGroup.add(new THREE.LineSegments(baseEdges, baseEdgeMat));
       ctx.disposables.push(baseGeo, baseMat, baseEdges, baseEdgeMat);
     }
 
-    // 2. CMYK Color Stack — ALWAYS keeps exact image size (widthMm x heightMm)!
+    // 2. CMYK Color Stack (lit PLA material, inner footprint when border is enabled)
     if (visibleColorMm > 0.005) {
-      const colorGeo = new THREE.BoxGeometry(widthMm, visibleColorMm, heightMm);
+      const stackW = effectiveBorderThick > 0.05 ? innerW : widthMm;
+      const stackH = effectiveBorderThick > 0.05 ? innerH : heightMm;
+      const colorGeo = new THREE.BoxGeometry(stackW, visibleColorMm, stackH);
       const makeSideMat = (dataUrl: string | undefined) => {
         if (!dataUrl || effectiveBorderThick > 0.05) {
           return new THREE.MeshStandardMaterial({
             color: new THREE.Color(effectiveBorderThick > 0.05 ? borderColorHex : "#cbd5e1"),
-            roughness: 0.65,
+            roughness: 0.52,
+            metalness: 0.04,
+            bumpMap: wallBump ?? undefined,
+            bumpScale: wallBump ? 0.018 : 0,
           });
         }
         const tex = loader.load(dataUrl);
@@ -428,7 +586,13 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         tex.magFilter = THREE.NearestFilter;
         tex.generateMipmaps = false;
         ctx.textures.push(tex);
-        return new THREE.MeshBasicMaterial({ map: tex });
+        return new THREE.MeshStandardMaterial({
+          map: tex,
+          roughness: 0.52,
+          metalness: 0.04,
+          bumpMap: wallBump ?? undefined,
+          bumpScale: wallBump ? 0.018 : 0,
+        });
       };
 
       const st = preview3d?.side_textures;
@@ -454,11 +618,20 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       }
 
       const topMat = topTex
-        ? new THREE.MeshBasicMaterial({ map: topTex })
-        : new THREE.MeshStandardMaterial({ color: 0x334155 });
+        ? new THREE.MeshStandardMaterial({
+            map: topTex,
+            roughness: 0.48,
+            metalness: 0.04,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: 0x334155,
+            roughness: 0.55,
+            metalness: 0.04,
+          });
       const bottomMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(baseColorHex),
-        roughness: 0.7,
+        roughness: 0.6,
+        metalness: 0.04,
       });
 
       const colorMesh = new THREE.Mesh(colorGeo, [
@@ -470,40 +643,43 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         matNorth,
       ]);
       colorMesh.position.y = visibleBaseMm + visibleColorMm / 2;
-      modelGroup.add(colorMesh);
+      previewGroup.add(colorMesh);
       ctx.disposables.push(colorGeo, matEast, matWest, matSouth, matNorth, topMat, bottomMat);
     }
 
-    // 3. Outer Smooth Vector Border Frame (y = 0 .. borderHeightMm, independent of base thickness!)
+    // 3. Solid Border Ring aligned with threemf_exporter.py (inside widthMm x heightMm, y = snappedBaseMm)
     if (borderEnabled && effectiveBorderThick > 0.05 && visibleBorderH > 0.005) {
-      const outerShape = makeRoundedRectShape(outerW, outerH, effectiveRadius);
-      outerShape.holes.push(makeRoundedRectHole(widthMm, heightMm, 0));
+      const innerRadius = Math.max(0, effectiveRadius - effectiveBorderThick);
+      const outerShape = makeRoundedRectShape(widthMm, heightMm, effectiveRadius);
+      outerShape.holes.push(makeRoundedRectHole(innerW, innerH, innerRadius));
 
       const borderGeo = new THREE.ExtrudeGeometry(outerShape, {
         depth: visibleBorderH,
         bevelEnabled: false,
-        curveSegments: 24,
+        curveSegments: effectiveRadius > 0.01 ? 16 : 1,
       });
       borderGeo.rotateX(-Math.PI / 2);
       const borderMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(borderColorHex),
-        roughness: 0.55,
-        metalness: 0.05,
+        roughness: 0.52,
+        metalness: 0.04,
+        bumpMap: wallBump ?? undefined,
+        bumpScale: wallBump ? 0.018 : 0,
       });
       const borderMesh = new THREE.Mesh(borderGeo, borderMat);
-      borderMesh.position.y = 0; // Always sits directly on the build plate!
-      modelGroup.add(borderMesh);
+      borderMesh.position.y = snappedBaseMm;
+      previewGroup.add(borderMesh);
 
       ctx.disposables.push(borderGeo, borderMat);
     }
 
-    // Subtle emerald seam line between Base and Color Stack (around image footprint)
+    // Subtle emerald seam line between Base and Color Stack
     if (visibleBaseMm > 0.005 && visibleColorMm > 0.005) {
-      const seamShape = makeRoundedRectShape(widthMm + 0.14, heightMm + 0.14, 0);
-      const pts = seamShape.getPoints(4).map((p) => new THREE.Vector3(p.x, visibleBaseMm, -p.y));
+      const seamShape = makeRoundedRectShape(widthMm + 0.14, heightMm + 0.14, effectiveRadius);
+      const pts = seamShape.getPoints(effectiveRadius > 0.01 ? 16 : 4).map((p) => new THREE.Vector3(p.x, visibleBaseMm, -p.y));
       const seamGeo = new THREE.BufferGeometry().setFromPoints(pts);
       const seamMat = new THREE.LineBasicMaterial({ color: 0x34d399 });
-      modelGroup.add(new THREE.LineLoop(seamGeo, seamMat));
+      previewGroup.add(new THREE.LineLoop(seamGeo, seamMat));
       ctx.disposables.push(seamGeo, seamMat);
     }
   }, [
@@ -521,7 +697,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     borderHeightMm,
     borderColorHex,
     borderRadiusMm,
-    zSliceLayer,
+    sliceMm,
   ]);
 
   const onDrop = (e: React.DragEvent) => {
@@ -531,27 +707,66 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     if (file) onUploadFile(file);
   };
 
+  const statusLabel = showingExact
+    ? "Exact 3MF"
+    : exactStatus === "loading" && renderMode !== "preview"
+    ? "Building Exact 3MF…"
+    : exactStatus === "error" && renderMode !== "preview"
+    ? "Preview Fallback"
+    : "Live Preview";
+
+  const statusClasses = showingExact
+    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+    : exactStatus === "loading" && renderMode !== "preview"
+    ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+    : exactStatus === "error" && renderMode !== "preview"
+    ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+    : "bg-slate-800 text-slate-300 border-slate-700";
+
   return (
     <div className="h-full flex flex-col gap-3">
       <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-slate-100">3D Model &amp; Layer Stack</span>
           <span className="font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 text-[11px]">
             Layer {Math.min(zSliceLayer, maxTotalLayers)} / {maxTotalLayers} (
-            {(Math.min(zSliceLayer, maxTotalLayers) * lh).toFixed(2)} mm)
+            {sliceMm.toFixed(2)} mm)
+          </span>
+          <span className={`font-mono px-2 py-0.5 rounded-full border text-[11px] ${statusClasses}`}>
+            {statusLabel}
           </span>
         </div>
-        <label className="flex items-center gap-2 text-slate-400">
-          <span>Z-Slice</span>
-          <input
-            type="range"
-            min="1"
-            max={maxTotalLayers}
-            value={Math.min(zSliceLayer, maxTotalLayers)}
-            onChange={(e) => setZSliceLayer(Number(e.target.value))}
-            className="w-36"
-          />
-        </label>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+            {(["auto", "preview", "exact"] as RenderMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setRenderMode(mode)}
+                className={`px-2 py-0.5 rounded capitalize transition ${
+                  renderMode === mode
+                    ? "bg-emerald-500 text-slate-950 font-semibold"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {mode === "exact" ? "Exact 3MF" : mode}
+              </button>
+            ))}
+          </div>
+
+          <label className="flex items-center gap-2 text-slate-400">
+            <span>Z-Slice</span>
+            <input
+              type="range"
+              min="1"
+              max={maxTotalLayers}
+              value={Math.min(zSliceLayer, maxTotalLayers)}
+              onChange={(e) => setZSliceLayer(Number(e.target.value))}
+              className="w-32"
+            />
+          </label>
+        </div>
       </div>
 
       {webglError ? (

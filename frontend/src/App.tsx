@@ -418,6 +418,8 @@ export function App() {
               />
             ) : (
               <PreviewCanvas3D
+                projectId={project?.project_id ?? null}
+                params={project ? currentParams : null}
                 preview3d={preview?.preview_3d ?? null}
                 previewDataUrl={preview?.preview_data_url ?? null}
                 widthMm={widthMm}
