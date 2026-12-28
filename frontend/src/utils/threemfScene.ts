@@ -7,6 +7,23 @@ export interface PlaMaterialOptions {
   wallHeightMm?: number;
 }
 
+let cached3mfEntry: { key: string; buffer: ArrayBuffer } | null = null;
+
+export function getCached3mf(key: string): ArrayBuffer | null {
+  if (cached3mfEntry && cached3mfEntry.key === key) {
+    return cached3mfEntry.buffer;
+  }
+  return null;
+}
+
+export function setCached3mf(key: string, buffer: ArrayBuffer): void {
+  cached3mfEntry = { key, buffer };
+}
+
+export function clearCached3mf(): void {
+  cached3mfEntry = null;
+}
+
 /**
  * Generate planar UVs on Z-up 3MF geometries for horizontal FDM layer-line bump mapping:
  * - Vertical walls (|nz| < 0.5): U = horizontal perimeter coord, V = z / wallHeightMm

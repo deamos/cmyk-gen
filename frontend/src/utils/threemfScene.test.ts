@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyPlaMaterialsTo3mfGroup,
   centerAndOrient3mfGroup,
+  clearCached3mf,
   computeClipConstant,
   disposeObject3D,
+  getCached3mf,
+  setCached3mf,
 } from "./threemfScene";
 
 describe("threemfScene", () => {
@@ -126,5 +129,16 @@ describe("threemfScene", () => {
     disposeObject3D(group);
     expect(geoSpy).toHaveBeenCalledTimes(1);
     expect(matSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("caches the last exact 3MF buffer by key to avoid redundant rebuilds", () => {
+    clearCached3mf();
+    const buf = new ArrayBuffer(16);
+    expect(getCached3mf("proj-1:a")).toBeNull();
+    setCached3mf("proj-1:a", buf);
+    expect(getCached3mf("proj-1:a")).toBe(buf);
+    expect(getCached3mf("proj-1:b")).toBeNull();
+    clearCached3mf();
+    expect(getCached3mf("proj-1:a")).toBeNull();
   });
 });

@@ -10,9 +10,12 @@ import { applyCornerDragDelta, type ResizeHandle } from "../utils/sizing";
 import {
   applyPlaMaterialsTo3mfGroup,
   centerAndOrient3mfGroup,
+  clearCached3mf,
   computeClipConstant,
   createLayerLineBumpTexture,
   disposeObject3D,
+  getCached3mf,
+  setCached3mf,
 } from "../utils/threemfScene";
 
 type RenderMode = "auto" | "preview" | "exact";
@@ -157,6 +160,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   const latestKeyRef = useRef<string>(paramsKey);
   latestKeyRef.current = paramsKey;
 
+  const exactLoadedKeyRef = useRef<string>("");
   const lhRef = useRef<number>(lh);
   lhRef.current = lh;
 
@@ -391,6 +395,54 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     { key: string; buffer: ArrayBuffer }
   > | null>(null);
 
+  const mountExact3mfBuffer = (key: string, buffer: ArrayBuffer): boolean => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return false;
+    try {
+      setExactProgress({ pct: 92, stage: "Parsing 3MF geometry…" });
+      const parsed = new ThreeMFLoader().parse(buffer);
+      let meshCount = 0;
+      parsed.traverse((o) => {
+        if (o instanceof THREE.Mesh) meshCount += 1;
+      });
+      if (meshCount === 0) {
+        setExactStatus("error");
+        return false;
+      }
+
+      setExactProgress({ pct: 97, stage: "Applying PLA materials…" });
+      while (ctx.exactMeshGroup.children.length > 0) {
+        const child = ctx.exactMeshGroup.children[0];
+        ctx.exactMeshGroup.remove(child);
+        disposeObject3D(child);
+      }
+      ctx.exactDisposables.forEach((d) => d.dispose());
+      ctx.exactDisposables = [];
+
+      const { size } = centerAndOrient3mfGroup(parsed);
+      const currentLh = lhRef.current;
+      const bumpMap = createLayerLineBumpTexture(currentLh, Math.max(currentLh, size.y));
+      if (bumpMap) ctx.exactDisposables.push(bumpMap);
+      const matDisposables = applyPlaMaterialsTo3mfGroup(parsed, {
+        clippingPlane: clipPlaneRef.current,
+        bumpMap,
+        layerHeightMm: currentLh,
+        wallHeightMm: Math.max(currentLh, size.y),
+      });
+      ctx.exactDisposables.push(...matDisposables);
+
+      ctx.exactMeshGroup.add(parsed);
+      exactLoadedKeyRef.current = key;
+      setExactProgress({ pct: 100, stage: "Ready" });
+      setExactLoadedKey(key);
+      setExactStatus("ready");
+      return true;
+    } catch {
+      setExactStatus("error");
+      return false;
+    }
+  };
+
   if (!exactControllerRef.current) {
     exactControllerRef.current = new DebouncedPreviewController(
       async ({ projectId: pid, params: p, key }, signal) => {
@@ -403,50 +455,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       },
       ({ key, buffer }) => {
         if (key !== latestKeyRef.current) return;
-        const ctx = sceneCtxRef.current;
-        if (!ctx) return;
-
-        try {
-          setExactProgress({ pct: 92, stage: "Parsing 3MF geometry…" });
-          const parsed = new ThreeMFLoader().parse(buffer);
-          let meshCount = 0;
-          parsed.traverse((o) => {
-            if (o instanceof THREE.Mesh) meshCount += 1;
-          });
-          if (meshCount === 0) {
-            setExactStatus("error");
-            return;
-          }
-
-          setExactProgress({ pct: 97, stage: "Applying PLA materials…" });
-          // Clear previous exact mesh cleanly
-          while (ctx.exactMeshGroup.children.length > 0) {
-            const child = ctx.exactMeshGroup.children[0];
-            ctx.exactMeshGroup.remove(child);
-            disposeObject3D(child);
-          }
-          ctx.exactDisposables.forEach((d) => d.dispose());
-          ctx.exactDisposables = [];
-
-          const { size } = centerAndOrient3mfGroup(parsed);
-          const currentLh = lhRef.current;
-          const bumpMap = createLayerLineBumpTexture(currentLh, Math.max(currentLh, size.y));
-          if (bumpMap) ctx.exactDisposables.push(bumpMap);
-          const matDisposables = applyPlaMaterialsTo3mfGroup(parsed, {
-            clippingPlane: clipPlaneRef.current,
-            bumpMap,
-            layerHeightMm: currentLh,
-            wallHeightMm: Math.max(currentLh, size.y),
-          });
-          ctx.exactDisposables.push(...matDisposables);
-
-          ctx.exactMeshGroup.add(parsed);
-          setExactProgress({ pct: 100, stage: "Ready" });
-          setExactLoadedKey(key);
-          setExactStatus("ready");
-        } catch {
-          setExactStatus("error");
-        }
+        setCached3mf(key, buffer);
+        mountExact3mfBuffer(key, buffer);
       },
       () => {
         setExactStatus("error");
@@ -459,10 +469,24 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     if (!projectId || !params || !paramsKey || renderMode === "preview") {
       exactControllerRef.current?.cancel();
       if (!projectId || !params) {
+        clearCached3mf();
+        exactLoadedKeyRef.current = "";
         setExactStatus("idle");
         setExactLoadedKey("");
         setExactProgress({ pct: 0, stage: "" });
       }
+      return;
+    }
+    // Already mounted in the current WebGL scene for these exact params — nothing to do!
+    if (exactLoadedKeyRef.current === paramsKey) {
+      setExactStatus("ready");
+      setExactLoadedKey(paramsKey);
+      return;
+    }
+    // Re-use cached 3MF bytes across 2D <-> 3D tab switches without hitting the backend!
+    const cached = getCached3mf(paramsKey);
+    if (cached && mountExact3mfBuffer(paramsKey, cached)) {
+      exactControllerRef.current?.cancel();
       return;
     }
     setExactStatus("loading");
