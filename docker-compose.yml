@@ -1,10 +1,11 @@
 services:
   cmyk-gen:
-    build: .
+    #build: .
+    image: deamos/cmyk-gen
     container_name: cmyk-gen
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - 8080
     environment:
       - TZ=America/New_York
       - DATA_DIR=/data
@@ -13,8 +14,7 @@ services:
       - MAX_UPLOAD_MB=25
       - MAX_GRID_CELLS=160000
     volumes:
-      - cmyk_gen_data:/data
-
+      - /opt/cmyk-gen:/data
   # Optional local Spoolman instance
   # spoolman:
   #   image: ghcr.io/donkie/spoolman:latest
@@ -25,7 +25,3 @@ services:
   #     - spoolman_data:/home/app/.local/share/spoolman
   #   environment:
   #     - TZ=America/New_York
-
-volumes:
-  cmyk_gen_data:
-  # spoolman_data:
