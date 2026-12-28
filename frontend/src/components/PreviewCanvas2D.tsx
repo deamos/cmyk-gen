@@ -1,5 +1,5 @@
-import React, { useRef, useState } from "react";
-import { Check, Crop, Loader2, RotateCcw, Upload, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Check, Crop, Loader2, Maximize2, RotateCcw, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
 import { applyCornerDragDelta, type ResizeHandle } from "../utils/sizing";
 
 interface PreviewCanvas2DProps {
@@ -48,7 +48,25 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [cropMode, setCropMode] = useState(false);
   const [cropBox, setCropBox] = useState({ x: 0.1, y: 0.1, w: 0.8, h: 0.8 });
+  const [zoom, setZoom] = useState(1.0);
+  const [stageSize, setStageSize] = useState({ w: 960, h: 680 });
+  const stageRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const measure = () => {
+      setStageSize({
+        w: Math.max(320, el.clientWidth - 96),
+        h: Math.max(280, el.clientHeight - 88),
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [originalUrl]);
 
   const dragRef = useRef<{
     handle: ResizeHandle;
@@ -68,20 +86,22 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
     frameH: number;
   } | null>(null);
 
-  // Scale proportionally against a FIXED build-plate reference so dragging resize handles
-  // visibly grows and shrinks the print relative to the printer bed!
+  // Scale proportionally against a FIXED build-plate reference fitted dynamically to the viewport
+  // (multiplied by user zoom), so dragging resize handles visibly grows/shrinks the print on the bed!
   const bedX = Math.max(100, buildVolumeX || 200);
   const bedY = Math.max(100, buildVolumeY || 200);
-  const maxStageW = 860;
-  const maxStageH = 540;
   const refW = Math.max(bedX, widthMm);
   const refH = Math.max(bedY, heightMm);
-  const pxPerMm = Math.min(maxStageW / refW, maxStageH / refH);
+  const basePxPerMm = Math.min(stageSize.w / refW, stageSize.h / refH);
+  const pxPerMm = basePxPerMm * zoom;
   const bedFrameW = bedX * pxPerMm;
   const bedFrameH = bedY * pxPerMm;
   const frameW = Math.max(36, widthMm * pxPerMm);
   const frameH = Math.max(36, heightMm * pxPerMm);
   const exceedsBed = widthMm > bedX + 0.05 || heightMm > bedY + 0.05;
+
+  const adjustZoom = (next: number) =>
+    setZoom(Math.round(Math.max(0.4, Math.min(4.0, next)) * 100) / 100);
 
   const onDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -186,32 +206,76 @@ export const PreviewCanvas2D: React.FC<PreviewCanvas2DProps> = ({
           )}
         </div>
 
-        {!cropMode && (
-          <label className="flex items-center gap-2 text-slate-400">
-            <span>Original / Print Split</span>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              value={splitPct}
-              onChange={(e) => setSplitPct(Number(e.target.value))}
-              className="w-28 sm:w-36"
-            />
-            <span className="font-mono tabular-nums w-8 text-right text-slate-200">{splitPct}%</span>
-          </label>
-        )}
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex items-center rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => adjustZoom(zoom - 0.25)}
+              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+              title="Zoom out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1.0)}
+              className="px-2 py-0.5 font-mono tabular-nums text-slate-200 hover:text-emerald-300 transition min-w-[46px]"
+              title="Reset zoom to fit build plate"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustZoom(zoom + 0.25)}
+              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+              title="Zoom in"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom(1.0)}
+              className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+              title="Fit to window"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {!cropMode && (
+            <label className="flex items-center gap-2 text-slate-400">
+              <span>Original / Print Split</span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={splitPct}
+                onChange={(e) => setSplitPct(Number(e.target.value))}
+                className="w-28 sm:w-36"
+              />
+              <span className="font-mono tabular-nums w-8 text-right text-slate-200">{splitPct}%</span>
+            </label>
+          )}
+        </div>
       </div>
 
       <div
+        ref={stageRef}
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey || zoom !== 1.0) {
+            e.preventDefault();
+            adjustZoom(zoom + (e.deltaY < 0 ? 0.15 : -0.15));
+          }
+        }}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDraggingFile(true);
         }}
         onDragLeave={() => setIsDraggingFile(false)}
         onDrop={onDrop}
-        className={`checker-bg flex-1 min-h-0 relative rounded-lg border flex items-center justify-center p-10 overflow-hidden select-none transition ${
-          isDraggingFile ? "border-emerald-400" : "border-slate-800"
-        }`}
+        className={`checker-bg flex-1 min-h-0 relative rounded-lg border flex items-center justify-center p-10 select-none transition ${
+          zoom > 1.0 ? "overflow-auto" : "overflow-hidden"
+        } ${isDraggingFile ? "border-emerald-400" : "border-slate-800"}`}
       >
         <div
           className="relative flex items-center justify-center border border-dashed border-slate-600/70 rounded-sm bg-slate-950/20"
