@@ -6,6 +6,17 @@ export interface PlaMaterialOptions {
 }
 
 /**
+ * Offset the horizontal Z-slice clipping plane slightly above the exact layer height
+ * so it never lies coplanar with a mesh's top triangles (which causes GPU Z-fighting speckles).
+ */
+export function computeClipConstant(sliceMm: number, maxTotalMm: number): number {
+  if (sliceMm >= maxTotalMm - 1e-4) {
+    return maxTotalMm + 1.0;
+  }
+  return sliceMm + 0.002;
+}
+
+/**
  * Rotate Z-up 3MF geometry into Three.js Y-up space, center X/Z at 0,
  * and shift Y so the bottom of the model rests flush on the Y=0 build plate.
  */
@@ -106,7 +117,7 @@ export function applyPlaMaterialsTo3mfGroup(
         color: extractColorFromMaterial(m),
         roughness: 0.52,
         metalness: 0.04,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
         clippingPlanes: [options.clippingPlane],
       });
       if (options.bumpMap && hasUvs) {

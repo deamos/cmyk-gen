@@ -113,8 +113,10 @@ export async function resetProjectCrop(projectId: string): Promise<ProjectUpload
 export async function fetch3mfBytes(
   projectId: string,
   params: PrintParameters,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (pct: number, stage: string) => void
 ): Promise<ArrayBuffer> {
+  onProgress?.(10, "Generating 3MF mesh…");
   const resp = await fetch(`/api/projects/${projectId}/export.3mf`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -122,7 +124,39 @@ export async function fetch3mfBytes(
     signal,
   });
   if (!resp.ok) throw new Error(await parseError(resp));
-  return resp.arrayBuffer();
+
+  const contentLength = Number(resp.headers.get("content-length") || 0);
+  if (!resp.body || !contentLength) {
+    onProgress?.(75, "Downloading 3MF…");
+    const buf = await resp.arrayBuffer();
+    onProgress?.(88, "Parsing meshes…");
+    return buf;
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  onProgress?.(15, "Downloading 3MF…");
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.byteLength;
+      const ratio = Math.min(1, received / contentLength);
+      onProgress?.(Math.round(15 + ratio * 70), "Downloading 3MF…");
+    }
+  }
+
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  onProgress?.(88, "Parsing meshes…");
+  return out.buffer;
 }
 
 export async function download3mf(

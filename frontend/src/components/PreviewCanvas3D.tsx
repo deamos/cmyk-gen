@@ -10,6 +10,7 @@ import { applyCornerDragDelta, type ResizeHandle } from "../utils/sizing";
 import {
   applyPlaMaterialsTo3mfGroup,
   centerAndOrient3mfGroup,
+  computeClipConstant,
   createLayerLineBumpTexture,
   disposeObject3D,
 } from "../utils/threemfScene";
@@ -129,6 +130,10 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   const [renderMode, setRenderMode] = useState<RenderMode>("auto");
   const [exactStatus, setExactStatus] = useState<ExactStatus>("idle");
   const [exactLoadedKey, setExactLoadedKey] = useState<string>("");
+  const [exactProgress, setExactProgress] = useState<{ pct: number; stage: string }>({
+    pct: 0,
+    stage: "",
+  });
 
   const lh = Math.max(0.04, layerHeightMm || 0.08);
   const baseLayers = Math.max(0, Math.round(baseThicknessMm / lh));
@@ -372,10 +377,10 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     };
   }, []);
 
-  // Keep Z-slice clipping plane synced immediately (no refetch needed!)
+  // Keep Z-slice clipping plane synced immediately (with clearance above exact layer tops!)
   useEffect(() => {
-    clipPlaneRef.current.constant = sliceMm;
-  }, [sliceMm]);
+    clipPlaneRef.current.constant = computeClipConstant(sliceMm, maxTotalLayers * lh);
+  }, [sliceMm, maxTotalLayers, lh]);
 
   // Debounced exact 3MF fetch & parse
   const exactControllerRef = useRef<DebouncedPreviewController<
@@ -386,7 +391,11 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   if (!exactControllerRef.current) {
     exactControllerRef.current = new DebouncedPreviewController(
       async ({ projectId: pid, params: p, key }, signal) => {
-        const buffer = await fetch3mfBytes(pid, p, signal);
+        const buffer = await fetch3mfBytes(pid, p, signal, (pct, stage) => {
+          if (key === latestKeyRef.current) {
+            setExactProgress({ pct, stage });
+          }
+        });
         return { key, buffer };
       },
       ({ key, buffer }) => {
@@ -395,6 +404,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
         if (!ctx) return;
 
         try {
+          setExactProgress({ pct: 92, stage: "Parsing 3MF geometry…" });
           const parsed = new ThreeMFLoader().parse(buffer);
           let meshCount = 0;
           parsed.traverse((o) => {
@@ -405,6 +415,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
             return;
           }
 
+          setExactProgress({ pct: 97, stage: "Applying PLA materials…" });
           // Clear previous exact mesh cleanly
           while (ctx.exactMeshGroup.children.length > 0) {
             const child = ctx.exactMeshGroup.children[0];
@@ -425,6 +436,7 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           ctx.exactDisposables.push(...matDisposables);
 
           ctx.exactMeshGroup.add(parsed);
+          setExactProgress({ pct: 100, stage: "Ready" });
           setExactLoadedKey(key);
           setExactStatus("ready");
         } catch {
@@ -444,10 +456,12 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       if (!projectId || !params) {
         setExactStatus("idle");
         setExactLoadedKey("");
+        setExactProgress({ pct: 0, stage: "" });
       }
       return;
     }
     setExactStatus("loading");
+    setExactProgress({ pct: 5, stage: "Preparing exact 3MF…" });
     exactControllerRef.current?.schedule({ projectId, params, key: paramsKey });
   }, [projectId, params, paramsKey, renderMode]);
 
@@ -707,17 +721,18 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     if (file) onUploadFile(file);
   };
 
+  const isLoadingExact = exactStatus === "loading" && renderMode !== "preview";
   const statusLabel = showingExact
     ? "Exact 3MF"
-    : exactStatus === "loading" && renderMode !== "preview"
-    ? "Building Exact 3MF…"
+    : isLoadingExact
+    ? `Building 3MF · ${exactProgress.pct}%`
     : exactStatus === "error" && renderMode !== "preview"
     ? "Preview Fallback"
     : "Live Preview";
 
   const statusClasses = showingExact
     ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
-    : exactStatus === "loading" && renderMode !== "preview"
+    : isLoadingExact
     ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
     : exactStatus === "error" && renderMode !== "preview"
     ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
@@ -786,6 +801,21 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           }`}
         >
           <div ref={containerRef} className="w-full h-full min-h-[420px]" />
+
+          {isLoadingExact && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-slate-900/92 border border-slate-700/90 rounded-lg px-3.5 py-2 shadow-lg backdrop-blur-sm min-w-[220px] pointer-events-none">
+              <div className="flex items-center justify-between gap-3 text-[11px] font-mono text-slate-200 mb-1.5">
+                <span>{exactProgress.stage || "Building exact 3MF…"}</span>
+                <span className="text-emerald-300 font-semibold">{exactProgress.pct}%</span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-emerald-400 transition-all duration-200"
+                  style={{ width: `${Math.max(4, Math.min(100, exactProgress.pct))}%` }}
+                />
+              </div>
+            </div>
+          )}
 
           {!preview3d && !previewDataUrl && (
             <div

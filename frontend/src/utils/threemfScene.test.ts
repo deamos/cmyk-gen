@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   applyPlaMaterialsTo3mfGroup,
   centerAndOrient3mfGroup,
+  computeClipConstant,
   disposeObject3D,
 } from "./threemfScene";
 
@@ -29,7 +30,7 @@ describe("threemfScene", () => {
     expect(box.min.y).toBeCloseTo(0, 4);
   });
 
-  it("converts mesh materials to double-sided PLA MeshStandardMaterial preserving color and clippingPlane", () => {
+  it("converts mesh materials to front-sided PLA MeshStandardMaterial preserving color and clippingPlane", () => {
     const group = new THREE.Group();
     const mesh = new THREE.Mesh(
       new THREE.BoxGeometry(10, 10, 10),
@@ -43,11 +44,17 @@ describe("threemfScene", () => {
 
     expect(mat).toBeInstanceOf(THREE.MeshStandardMaterial);
     expect(mat.color.getHexString().toLowerCase()).toBe("0086d6");
-    expect(mat.side).toBe(THREE.DoubleSide);
+    expect(mat.side).toBe(THREE.FrontSide);
     expect(mat.clippingPlanes).toContain(plane);
     expect(mat.roughness).toBeGreaterThanOrEqual(0.45);
     expect(mat.roughness).toBeLessThanOrEqual(0.65);
     expect(disposables.length).toBeGreaterThan(0);
+  });
+
+  it("offsets clipping plane constant above exact layer tops to prevent top-surface Z-fighting", () => {
+    expect(computeClipConstant(1.04, 1.04)).toBeGreaterThan(1.04);
+    expect(computeClipConstant(0.4, 1.04)).toBeGreaterThan(0.4);
+    expect(computeClipConstant(0.4, 1.04)).toBeLessThan(0.41);
   });
 
   it("computes normals on position-only ThreeMFLoader geometries so they are not black", () => {
