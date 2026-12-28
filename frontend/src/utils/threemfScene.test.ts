@@ -39,7 +39,7 @@ describe("threemfScene", () => {
     const plane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1.5);
 
     const disposables = applyPlaMaterialsTo3mfGroup(group, { clippingPlane: plane });
-    const mat = mesh.material as THREE.MeshStandardMaterial;
+    const mat = mesh.material as unknown as THREE.MeshStandardMaterial;
 
     expect(mat).toBeInstanceOf(THREE.MeshStandardMaterial);
     expect(mat.color.getHexString().toLowerCase()).toBe("0086d6");
