@@ -7,6 +7,8 @@ import {
   computeClipConstant,
   disposeObject3D,
   getCached3mf,
+  getCached3mfEntry,
+  rebindClippingPlane,
   setCached3mf,
 } from "./threemfScene";
 
@@ -131,14 +133,26 @@ describe("threemfScene", () => {
     expect(matSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("caches the last exact 3MF buffer by key to avoid redundant rebuilds", () => {
+  it("caches the last exact 3MF buffer and parsed group, rebinding clipping planes cleanly", () => {
     clearCached3mf();
     const buf = new ArrayBuffer(16);
+    const group = new THREE.Group();
+    const mat = new THREE.MeshStandardMaterial();
+    group.add(new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), mat));
+
     expect(getCached3mf("proj-1:a")).toBeNull();
-    setCached3mf("proj-1:a", buf);
+    setCached3mf("proj-1:a", buf, group);
     expect(getCached3mf("proj-1:a")).toBe(buf);
+    expect(getCached3mfEntry("proj-1:a")?.group).toBe(group);
     expect(getCached3mf("proj-1:b")).toBeNull();
+
+    const newPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0.5);
+    rebindClippingPlane(group, newPlane);
+    expect(mat.clippingPlanes).toEqual([newPlane]);
+
+    const matSpy = vi.spyOn(mat, "dispose");
     clearCached3mf();
+    expect(matSpy).toHaveBeenCalledTimes(1);
     expect(getCached3mf("proj-1:a")).toBeNull();
   });
 });

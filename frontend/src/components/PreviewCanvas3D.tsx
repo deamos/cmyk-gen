@@ -13,8 +13,8 @@ import {
   clearCached3mf,
   computeClipConstant,
   createLayerLineBumpTexture,
-  disposeObject3D,
-  getCached3mf,
+  getCached3mfEntry,
+  rebindClippingPlane,
   setCached3mf,
 } from "../utils/threemfScene";
 
@@ -376,8 +376,11 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       handleMat.dispose();
       cachedTopTexRef.current?.tex.dispose();
       cachedTopTexRef.current = null;
-      disposeObject3D(ctxObj.exactMeshGroup);
-      ctxObj.exactDisposables.forEach((d) => d.dispose());
+      // Detach cached exact 3MF meshes WITHOUT disposing so 2D <-> 3D tab switches are instant!
+      while (ctxObj.exactMeshGroup.children.length > 0) {
+        ctxObj.exactMeshGroup.remove(ctxObj.exactMeshGroup.children[0]);
+      }
+      ctxObj.exactDisposables = [];
       ctxObj.textures.forEach((t) => t.dispose());
       ctxObj.disposables.forEach((d) => d.dispose());
       ctxObj.bedDisposables.forEach((d) => d.dispose());
@@ -398,6 +401,25 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
     { key: string; buffer: ArrayBuffer }
   > | null>(null);
 
+  const attachExactGroup = (
+    key: string,
+    group: THREE.Group,
+    disposables: Array<{ dispose: () => void }>
+  ) => {
+    const ctx = sceneCtxRef.current;
+    if (!ctx) return;
+    while (ctx.exactMeshGroup.children.length > 0) {
+      ctx.exactMeshGroup.remove(ctx.exactMeshGroup.children[0]);
+    }
+    ctx.exactDisposables = disposables;
+    rebindClippingPlane(group, clipPlaneRef.current);
+    ctx.exactMeshGroup.add(group);
+    exactLoadedKeyRef.current = key;
+    setExactProgress({ pct: 100, stage: "Ready" });
+    setExactLoadedKey(key);
+    setExactStatus("ready");
+  };
+
   const mountExact3mfBuffer = (key: string, buffer: ArrayBuffer): boolean => {
     const ctx = sceneCtxRef.current;
     if (!ctx) return false;
@@ -414,31 +436,21 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       }
 
       setExactProgress({ pct: 97, stage: "Applying PLA materials…" });
-      while (ctx.exactMeshGroup.children.length > 0) {
-        const child = ctx.exactMeshGroup.children[0];
-        ctx.exactMeshGroup.remove(child);
-        disposeObject3D(child);
-      }
-      ctx.exactDisposables.forEach((d) => d.dispose());
-      ctx.exactDisposables = [];
-
       const { size } = centerAndOrient3mfGroup(parsed);
       const currentLh = lhRef.current;
+      const groupDisposables: Array<{ dispose: () => void }> = [];
       const bumpMap = createLayerLineBumpTexture(currentLh, Math.max(currentLh, size.y));
-      if (bumpMap) ctx.exactDisposables.push(bumpMap);
+      if (bumpMap) groupDisposables.push(bumpMap);
       const matDisposables = applyPlaMaterialsTo3mfGroup(parsed, {
         clippingPlane: clipPlaneRef.current,
         bumpMap,
         layerHeightMm: currentLh,
         wallHeightMm: Math.max(currentLh, size.y),
       });
-      ctx.exactDisposables.push(...matDisposables);
+      groupDisposables.push(...matDisposables);
 
-      ctx.exactMeshGroup.add(parsed);
-      exactLoadedKeyRef.current = key;
-      setExactProgress({ pct: 100, stage: "Ready" });
-      setExactLoadedKey(key);
-      setExactStatus("ready");
+      setCached3mf(key, buffer, parsed, groupDisposables);
+      attachExactGroup(key, parsed, groupDisposables);
       return true;
     } catch {
       setExactStatus("error");
@@ -458,8 +470,12 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       },
       ({ key, buffer }) => {
         if (key !== latestKeyRef.current) return;
-        setCached3mf(key, buffer);
-        mountExact3mfBuffer(key, buffer);
+        setExactProgress({ pct: 90, stage: "Parsing 3MF geometry…" });
+        // Yield a frame so the Live Preview + progress bar paint before synchronous XML parse
+        requestAnimationFrame(() => {
+          if (key !== latestKeyRef.current) return;
+          mountExact3mfBuffer(key, buffer);
+        });
       },
       () => {
         setExactStatus("error");
@@ -489,11 +505,23 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
       setExactLoadedKey(paramsKey);
       return;
     }
-    // Re-use cached 3MF bytes across 2D <-> 3D tab switches without hitting the backend!
-    const cached = getCached3mf(paramsKey);
-    if (cached && mountExact3mfBuffer(paramsKey, cached)) {
+    // Fast-path: re-attach the already-parsed THREE.Group in <1ms (zero lag, zero re-parse!)
+    const cached = getCached3mfEntry(paramsKey);
+    if (cached?.group) {
       exactControllerRef.current?.cancel();
+      attachExactGroup(paramsKey, cached.group, cached.disposables ?? []);
       return;
+    }
+    if (cached?.buffer) {
+      exactControllerRef.current?.cancel();
+      setExactStatus("loading");
+      setExactProgress({ pct: 90, stage: "Restoring cached 3MF…" });
+      const raf = requestAnimationFrame(() => {
+        if (paramsKey === latestKeyRef.current) {
+          mountExact3mfBuffer(paramsKey, cached.buffer);
+        }
+      });
+      return () => cancelAnimationFrame(raf);
     }
     setExactStatus("loading");
     setExactProgress({ pct: 5, stage: "Preparing exact 3MF…" });

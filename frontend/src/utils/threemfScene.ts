@@ -7,7 +7,20 @@ export interface PlaMaterialOptions {
   wallHeightMm?: number;
 }
 
-let cached3mfEntry: { key: string; buffer: ArrayBuffer } | null = null;
+export interface Cached3mfEntry {
+  key: string;
+  buffer: ArrayBuffer;
+  group?: THREE.Group;
+  disposables?: Array<{ dispose: () => void }>;
+}
+
+let cached3mfEntry: Cached3mfEntry | null = null;
+
+function disposeCachedEntry(entry: Cached3mfEntry | null): void {
+  if (!entry) return;
+  if (entry.group) disposeObject3D(entry.group);
+  entry.disposables?.forEach((d) => d.dispose());
+}
 
 export function getCached3mf(key: string): ArrayBuffer | null {
   if (cached3mfEntry && cached3mfEntry.key === key) {
@@ -16,11 +29,45 @@ export function getCached3mf(key: string): ArrayBuffer | null {
   return null;
 }
 
-export function setCached3mf(key: string, buffer: ArrayBuffer): void {
-  cached3mfEntry = { key, buffer };
+export function getCached3mfEntry(key: string): Cached3mfEntry | null {
+  if (cached3mfEntry && cached3mfEntry.key === key) {
+    return cached3mfEntry;
+  }
+  return null;
+}
+
+export function setCached3mf(
+  key: string,
+  buffer: ArrayBuffer,
+  group?: THREE.Group,
+  disposables?: Array<{ dispose: () => void }>
+): void {
+  if (cached3mfEntry && cached3mfEntry.key !== key) {
+    disposeCachedEntry(cached3mfEntry);
+  } else if (cached3mfEntry && cached3mfEntry.group && cached3mfEntry.group !== group) {
+    disposeCachedEntry(cached3mfEntry);
+  }
+  cached3mfEntry = { key, buffer, group, disposables };
+}
+
+export function rebindClippingPlane(root: THREE.Object3D, clippingPlane: THREE.Plane): void {
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const mat = obj.material;
+    if (Array.isArray(mat)) {
+      mat.forEach((m) => {
+        if ("clippingPlanes" in m) {
+          (m as THREE.MeshStandardMaterial).clippingPlanes = [clippingPlane];
+        }
+      });
+    } else if (mat && "clippingPlanes" in mat) {
+      (mat as THREE.MeshStandardMaterial).clippingPlanes = [clippingPlane];
+    }
+  });
 }
 
 export function clearCached3mf(): void {
+  disposeCachedEntry(cached3mfEntry);
   cached3mfEntry = null;
 }
 
