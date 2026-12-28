@@ -2,6 +2,8 @@
 
 Free, open-source, self-hosted web application that converts any standard image (`JPG`, `PNG`, `WEBP`, `GIF`, `BMP`, `TIFF`, `AVIF`, `HEIC`) into a slicer-agnostic, multi-color **CMYK `.3mf`** 3D print file.
 
+![CMYK-Gen 3D preview showing Spoolman auto-matched CMYKW filaments, dimensions, layer controls, and interactive 3D model](docs/screenshots/cmyk-gen-preview.jpg)
+
 ## Features
 
 - **Universal Image Upload:** Drag-and-drop or browse any common image format; RGBA transparency automatically composites over your chosen base color.
