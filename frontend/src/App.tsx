@@ -73,6 +73,7 @@ export function App() {
   const [despeckle, setDespeckle] = useState(false);
   const [maxColors, setMaxColors] = useState(16);
   const [saturation, setSaturation] = useState(1.1);
+  const [sharpness, setSharpness] = useState(1.0);
   const [borderEnabled, setBorderEnabled] = useState(false);
   const [borderThicknessMm, setBorderThicknessMm] = useState(2.0);
   const [borderHeightMm, setBorderHeightMm] = useState(2.0);
@@ -122,6 +123,7 @@ export function App() {
       despeckle,
       max_colors: maxColors,
       saturation,
+      sharpness,
       border_enabled: borderEnabled,
       border_thickness_mm: borderThicknessMm,
       border_height_mm: borderHeightMm,
@@ -143,6 +145,7 @@ export function App() {
       despeckle,
       maxColors,
       saturation,
+      sharpness,
       borderEnabled,
       borderThicknessMm,
       borderHeightMm,
@@ -349,6 +352,7 @@ export function App() {
             despeckle={despeckle}
             maxColors={maxColors}
             saturation={saturation}
+            sharpness={sharpness}
             onChangeLayerHeight={(lh) => {
               setLayerHeightMm(lh);
               setTotalThicknessMm((prev) => clampTotalThickness(prev, baseThicknessMm, lh));
@@ -365,6 +369,7 @@ export function App() {
             onChangeDespeckle={setDespeckle}
             onChangeMaxColors={setMaxColors}
             onChangeSaturation={setSaturation}
+            onChangeSharpness={setSharpness}
             borderEnabled={borderEnabled}
             borderThicknessMm={borderThicknessMm}
             borderHeightMm={borderHeightMm}

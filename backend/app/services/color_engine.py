@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 from ..config import settings
 from ..schemas import FilamentChannel, FilamentUsageEstimate, PrintParameters
@@ -383,16 +383,27 @@ def solve_cmyk_layers(
         src_pil = ImageOps.autocontrast(src_pil, cutoff=0.5)
     if abs(params.saturation - 1.0) > 0.01:
         src_pil = ImageEnhance.Color(src_pil).enhance(float(params.saturation))
+    if params.sharpness > 1.01:
+        boost_pct = int(round((float(params.sharpness) - 1.0) * 140))
+        src_pil = src_pil.filter(ImageFilter.UnsharpMask(radius=0.9, percent=boost_pct, threshold=2))
+    elif params.sharpness < 0.99:
+        src_pil = ImageEnhance.Sharpness(src_pil).enhance(float(params.sharpness))
     target_colors = max(4, min(64, int(params.max_colors)))
     pal_img = src_pil.quantize(colors=target_colors, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-    q_idx_seed = np.asarray(pal_img, dtype=np.int16)
-    raw_pal = pal_img.getpalette() or []
+    strength = max(0.0, min(1.0, float(params.dither_strength))) if params.dither else 0.0
+    if strength > 0.01:
+        dither_input = src_pil if strength >= 0.99 else Image.blend(pal_img.convert("RGB"), src_pil, strength)
+        q_pil = dither_input.quantize(palette=pal_img, dither=Image.Dither.FLOYDSTEINBERG)
+    else:
+        q_pil = pal_img
+    q_idx_seed = np.asarray(q_pil, dtype=np.int16)
+    raw_pal = q_pil.getpalette() or []
     unique_ids = np.unique(q_idx_seed)
 
     mixed_palette: list[tuple[str, str]] = []
     mixed_weights: list[np.ndarray] = []
     pal_pred_srgb: list[np.ndarray] = []
-    seen_hex: dict[str, int] = {}
+    remap: dict[int, int] = {}
 
     for uid in unique_ids.tolist():
         r_u8 = int(raw_pal[uid * 3])
@@ -403,24 +414,17 @@ def solve_cmyk_layers(
             rgb01, palette_srgb, channel_roles, channel_tds=channel_tds
         )
         hex_col = _rgb_to_hex(pred_rgb)
-        if hex_col in seen_hex:
-            continue
-        seen_hex[hex_col] = len(mixed_palette)
+        remap[uid] = len(mixed_palette)
         mixed_palette.append((f"Mix {hex_col} ({recipe})", hex_col))
         mixed_weights.append(wts)
         pal_pred_srgb.append(
             np.array([pred_rgb[0] / 255.0, pred_rgb[1] / 255.0, pred_rgb[2] / 255.0], dtype=np.float32)
         )
 
-    pal_pred_arr = np.stack(pal_pred_srgb, axis=0)
-    pal_oklab = _srgb_to_oklab(pal_pred_arr)
-    src_rgb01 = np.asarray(src_pil, dtype=np.float32) / 255.0
-
-    strength = max(0.0, min(1.0, float(params.dither_strength))) if params.dither else 0.0
-    if strength > 0.01:
-        mixed_index_map = _serpentine_oklab_dither(src_rgb01, pal_oklab, strength)
-    else:
-        mixed_index_map = _nearest_palette_oklab(src_rgb01, pal_oklab)
+    pal_oklab = _srgb_to_oklab(np.stack(pal_pred_srgb, axis=0))
+    mixed_index_map = np.zeros_like(q_idx_seed)
+    for old_id, new_id in remap.items():
+        mixed_index_map[q_idx_seed == old_id] = new_id
 
     # Clean up isolated 1-pixel islands only when perceptually close to neighbors (preserves text/edges)
     if params.despeckle:

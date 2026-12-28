@@ -631,22 +631,22 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           topTex.colorSpace = THREE.SRGBColorSpace;
           topTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
           topTex.minFilter = THREE.LinearMipmapLinearFilter;
-          topTex.magFilter = THREE.LinearFilter;
+          topTex.magFilter = THREE.NearestFilter;
           cachedTopTexRef.current = { url: previewDataUrl, tex: topTex };
         }
       }
 
       const topMat = topTex
         ? new THREE.MeshStandardMaterial({
-            map: topTex,
-            roughness: 0.48,
-            metalness: 0.04,
-          })
+          map: topTex,
+          roughness: 0.48,
+          metalness: 0.04,
+        })
         : new THREE.MeshStandardMaterial({
-            color: 0x334155,
-            roughness: 0.55,
-            metalness: 0.04,
-          });
+          color: 0x334155,
+          roughness: 0.55,
+          metalness: 0.04,
+        });
       const bottomMat = new THREE.MeshStandardMaterial({
         color: new THREE.Color(baseColorHex),
         roughness: 0.6,
@@ -749,18 +749,18 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
   const statusLabel = showingExact
     ? "Exact 3MF"
     : isLoadingExact
-    ? `Building 3MF · ${exactProgress.pct}%`
-    : exactStatus === "error" && renderMode !== "preview"
-    ? "Preview Fallback"
-    : "Live Preview";
+      ? `Building 3MF · ${exactProgress.pct}%`
+      : exactStatus === "error" && renderMode !== "preview"
+        ? "Preview Fallback"
+        : "Live Preview";
 
   const statusClasses = showingExact
     ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
     : isLoadingExact
-    ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
-    : exactStatus === "error" && renderMode !== "preview"
-    ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
-    : "bg-slate-800 text-slate-300 border-slate-700";
+      ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+      : exactStatus === "error" && renderMode !== "preview"
+        ? "bg-rose-500/15 text-rose-300 border-rose-500/40"
+        : "bg-slate-800 text-slate-300 border-slate-700";
 
   return (
     <div className="h-full flex flex-col gap-3">
@@ -797,11 +797,10 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
                 key={mode}
                 type="button"
                 onClick={() => setRenderMode(mode)}
-                className={`px-2 py-0.5 rounded capitalize transition ${
-                  renderMode === mode
-                    ? "bg-emerald-500 text-slate-950 font-semibold"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
+                className={`px-2 py-0.5 rounded capitalize transition ${renderMode === mode
+                  ? "bg-emerald-500 text-slate-950 font-semibold"
+                  : "text-slate-400 hover:text-slate-200"
+                  }`}
               >
                 {mode === "exact" ? "Exact 3MF" : mode}
               </button>
@@ -834,9 +833,8 @@ export const PreviewCanvas3D: React.FC<PreviewCanvas3DProps> = ({
           }}
           onDragLeave={() => setIsDraggingFile(false)}
           onDrop={onDrop}
-          className={`flex-1 min-h-0 relative rounded-lg border overflow-hidden bg-slate-950 transition ${
-            isDraggingFile ? "border-emerald-400" : "border-slate-800"
-          }`}
+          className={`flex-1 min-h-0 relative rounded-lg border overflow-hidden bg-slate-950 transition ${isDraggingFile ? "border-emerald-400" : "border-slate-800"
+            }`}
         >
           <div ref={containerRef} className="w-full h-full min-h-[420px]" />
 

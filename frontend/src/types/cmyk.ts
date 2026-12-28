@@ -67,6 +67,7 @@ export interface PrintParameters {
   despeckle: boolean;
   max_colors: number;
   saturation: number;
+  sharpness: number;
   border_enabled: boolean;
   border_thickness_mm: number;
   border_height_mm: number;

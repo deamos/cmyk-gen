@@ -15,6 +15,7 @@ interface PrintStackPanelProps {
   despeckle: boolean;
   maxColors: number;
   saturation: number;
+  sharpness: number;
   borderEnabled: boolean;
   borderThicknessMm: number;
   borderHeightMm: number;
@@ -29,6 +30,7 @@ interface PrintStackPanelProps {
   onChangeDespeckle: (val: boolean) => void;
   onChangeMaxColors: (count: number) => void;
   onChangeSaturation: (val: number) => void;
+  onChangeSharpness: (val: number) => void;
   onChangeBorderEnabled: (val: boolean) => void;
   onChangeBorderThickness: (mm: number) => void;
   onChangeBorderHeight: (mm: number) => void;
@@ -50,6 +52,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   despeckle,
   maxColors,
   saturation,
+  sharpness,
   borderEnabled,
   borderThicknessMm,
   borderHeightMm,
@@ -64,6 +67,7 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
   onChangeDespeckle,
   onChangeMaxColors,
   onChangeSaturation,
+  onChangeSharpness,
   onChangeBorderEnabled,
   onChangeBorderThickness,
   onChangeBorderHeight,
@@ -430,6 +434,22 @@ export const PrintStackPanel: React.FC<PrintStackPanelProps> = ({
             step="0.05"
             value={saturation}
             onChange={(e) => onChangeSaturation(parseFloat(e.target.value))}
+            className="w-full"
+          />
+        </div>
+
+        <div className="space-y-1 pt-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300">Sharpness</span>
+            <span className="font-mono tabular-nums text-emerald-400">{Math.round(sharpness * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="2.5"
+            step="0.05"
+            value={sharpness}
+            onChange={(e) => onChangeSharpness(parseFloat(e.target.value))}
             className="w-full"
           />
         </div>
